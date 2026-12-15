@@ -59,6 +59,12 @@ compile_error!("external-backend has one base: d3d12-backend or vulkan-backend")
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod mapping_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod error_scope_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod resolve_tests;
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
 #[cfg(any(
@@ -75,6 +81,16 @@ mod frame_buffer;
     allow(dead_code)
 )]
 mod limit_check;
+// A buffer's mapping state, and mapping when made, on the native backends.
+#[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
+mod mapping;
+// A device's error scopes, its handler and its loss, on the native backends; on the web, its loss.
+#[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
+#[cfg_attr(bloom_webgpu, allow(dead_code))]
+mod device_errors;
+// An external backend has its own.
+#[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
+pub use device_errors::{CarriedErrorScopes, ErrorScope};
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
@@ -93,6 +109,7 @@ mod vulkan;
 #[cfg(bloom_webgpu)]
 mod webgpu;
 pub use descriptors::*;
+pub use mapping::BufferMapState;
 // A backend whose source is outside this repository (feature `external-backend`): build.rs writes
 // `#[path = "<folder>/mod.rs"] mod external;` here, and its `native` is the build's backend. A base
 // it has (d3d12-backend or vulkan-backend) is compiled above, but not exported. docs/gpu-interface.md.
@@ -172,8 +189,8 @@ pub use vocab::{
     BufferAddress, BufferAsyncError, BufferBindingType, BufferSize, Color, ColorTargetState,
     ColorWrites, CommandEncoderDescriptor, CompareFunction, CompositeAlphaMode,
     ComputePassDescriptor, ComputePassTimestampWrites, CoreCounters, CreateBlasDescriptor,
-    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceType,
-    DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter, ErrorSource,
+    CreateTlasDescriptor, DepthBiasState, DepthStencilState, DeviceDescriptor, DeviceLostReason,
+    DeviceType, DisplayHandle, Dx12BackendOptions, Dx12Compiler, Error, ErrorFilter, ErrorSource,
     ExperimentalFeatures, Extent2d, Extent3d, Face, Features, FilterMode, FrontFace, HalCounters,
     IndexFormat, InstanceDescriptor, InstanceFlags, InternalCounter, InternalCounters, Limits,
     MapMode, MemoryHints, MipmapFilterMode, MultisampleState, Origin3d, PipelineCompilationOptions,

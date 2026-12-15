@@ -135,13 +135,12 @@ impl Queue {
         if data.is_empty() {
             return;
         }
+        let size = data.len() as u64;
+        if !crate::gpu::device_errors::fits(offset, size, buffer.size()) {
+            let message = format!("write_buffer: {size} bytes at {offset} of {buffer:?}");
+            return self.0.errors.invalid(message);
+        }
         crate::gpu::totals::uploaded(true, data.len());
-        assert!(
-            offset + data.len() as u64 <= buffer.size(),
-            "gpu: writing {} bytes at {offset} of a buffer of {}",
-            data.len(),
-            buffer.size()
-        );
         let mut state = self.0.state();
         state.zero_first(&self.0, buffer.raw().as_object());
         let (block, at) = state.staging.filled(&self.0.raw, data);
@@ -183,7 +182,6 @@ impl Queue {
 
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
-        assert!(!desc.mapped_at_creation, "gpu: nothing maps a new buffer");
         let buffer = Buffer::new(&self.0, desc);
         if buffer.raw().storageMode() == MTLStorageMode::Private {
             self.0.zero_later(buffer.raw());

@@ -5,10 +5,13 @@
 //! (`uploads.rs`), as wgpu does it. Memory the CPU sees is zeroed by the CPU.
 
 use super::core::{must, Com, Core, Kept};
+use super::device::Queue;
 use super::device::Shared;
 use crate::gpu::descriptors::{BindingResource, BufferBinding};
+use crate::gpu::mapping::{self, MappedMut};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
-use crate::gpu::MapMode;
+use crate::gpu::{BufferMapState, MapMode};
+use std::borrow::Cow;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
@@ -143,6 +146,7 @@ pub(super) struct Info {
     shared: Weak<Shared>,
     size: u64,
     usage: BufferUsages,
+    map: Arc<mapping::Mapping>,
 }
 
 impl PartialEq for Buffer {
@@ -175,6 +179,12 @@ impl Buffer {
                 shared: Arc::downgrade(shared),
                 size: desc.size,
                 usage: desc.usage,
+                // Upload and readback heaps are mapped for their life; the default heap is not.
+                map: Arc::new(mapping::Mapping::new(
+                    desc.mapped_at_creation,
+                    heap != Heap::Device,
+                    desc.size,
+                )),
             }),
         )
     }
@@ -226,10 +236,14 @@ impl Buffer {
             Bound::Excluded(to) => *to,
             Bound::Unbounded => self.1.size,
         };
-        assert!(
-            from <= to && to <= self.1.size,
-            "gpu: {from}..{to} of {self:?}"
-        );
+        // Past the buffer: a validation error, and the part that is in it.
+        let (from, to) = if from <= to && to <= self.1.size {
+            (from, to)
+        } else {
+            self.invalid(format!("slice: {from}..{to} of {self:?}"));
+            let from = from.min(self.1.size);
+            (from, to.clamp(from, self.1.size))
+        };
         BufferSlice {
             buffer: self,
             offset: from,
@@ -237,8 +251,28 @@ impl Buffer {
         }
     }
 
-    /// The memory stays mapped, so there is nothing to do.
-    pub fn unmap(&self) {}
+    /// Unmapped. A buffer mapped when made whose memory the CPU does not see gets the CPU's copy,
+    /// through the queue's `write_buffer` (`mapping.rs`); the others stay mapped in memory, so
+    /// there is nothing else to do.
+    pub fn unmap(&self) {
+        if let Some(bytes) = self.1.map.unmap() {
+            if let Some(shared) = self.1.shared.upgrade() {
+                Queue(shared).write_buffer(self, 0, &bytes);
+            }
+        }
+    }
+
+    /// A validation error of this buffer's device.
+    fn invalid(&self, message: String) {
+        if let Some(shared) = self.1.shared.upgrade() {
+            shared.errors.invalid(message);
+        }
+    }
+
+    /// Where the buffer's mapping is (WebGPU's `mapState`).
+    pub fn map_state(&self) -> BufferMapState {
+        self.1.map.state()
+    }
 }
 
 /// Part of a buffer, to draw from or to map.
@@ -250,40 +284,77 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done.
+    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
+    /// buffer's state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
+        let map = self.buffer.1.map.clone();
         match self.buffer.1.shared.upgrade() {
-            Some(shared) => shared.when_done(Box::new(move || callback(Ok(())))),
+            Some(shared) => {
+                map.pending();
+                shared.when_done(Box::new(move || {
+                    map.mapped();
+                    callback(Ok(()))
+                }))
+            }
             None => callback(Err(crate::gpu::BufferAsyncError)),
         }
     }
 
-    /// After `map_async` has called back.
+    /// After `map_async` has called back, or on a buffer mapped when made. Otherwise a validation
+    /// error, and zeros.
     pub fn get_mapped_range(&self) -> Mapped<'a> {
-        let usage = self.buffer.1.usage;
-        assert!(
-            usage.contains(BufferUsages::MAP_READ),
-            "gpu: {usage:?} cannot be read"
-        );
-        let start = self.buffer.0.mapped.0;
-        Mapped(unsafe {
-            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
+        Mapped(match self.start("read") {
+            Some(start) => {
+                Cow::Borrowed(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+            }
+            None => Cow::Owned(vec![0; self.size as usize]),
         })
+    }
+
+    /// To write: a buffer with `MAP_WRITE` after `map_async` has called back, or one mapped when
+    /// made. Otherwise a validation error, and bytes that go nowhere.
+    pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        match self.start("write") {
+            Some(start) => unsafe { MappedMut::new(start, self.size) },
+            None => MappedMut::nowhere(self.size),
+        }
+    }
+
+    /// The first byte of the slice in memory the CPU sees, or in the CPU's copy of a buffer mapped
+    /// when made.
+    fn start(&self, to: &str) -> Option<*mut u8> {
+        if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
+            return Some(start);
+        }
+        let state = self.buffer.1.map.state();
+        if state != BufferMapState::Mapped {
+            let buffer = self.buffer;
+            buffer.invalid(format!(
+                "{buffer:?} is {state:?}, not mapped: it cannot be mapped to {to}"
+            ));
+            return None;
+        }
+        let start = self.buffer.0.mapped.0;
+        assert!(
+            !start.is_null(),
+            "gpu: a buffer to {to}, in memory the CPU sees"
+        );
+        Some(unsafe { start.add(self.offset as usize) })
     }
 }
 
 /// Bytes of a buffer the GPU is done with.
 #[derive(Debug)]
-pub struct Mapped<'a>(&'a [u8]);
+pub struct Mapped<'a>(Cow<'a, [u8]>);
 
 impl Deref for Mapped<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        self.0
+        &self.0
     }
 }
 

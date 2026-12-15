@@ -1,15 +1,18 @@
 //! What draws and dispatches are made with.
 
 use super::fresh::FreshGroup;
+use super::queue::Queue;
 use super::queue::Shared;
-use super::{errors, Device};
+use super::Device;
 use crate::gpu::descriptors::*;
+use crate::gpu::mapping::{MappedMut, Mapping};
 use crate::gpu::metal::{self, GroupLayout, Kept, Resource, ShaderSource};
 use crate::gpu::types::{BufferDescriptor, BufferUsages};
 use crate::gpu::HalCounters;
-use crate::gpu::{BindGroupLayoutDescriptor, MapMode};
+use crate::gpu::{BindGroupLayoutDescriptor, BufferMapState, MapMode};
 use crate::gpu::{BindGroupLayoutEntry, SamplerDescriptor};
 use objc2_metal::*;
+use std::borrow::Cow;
 use std::ops::{Bound, Deref, RangeBounds};
 use std::sync::Arc;
 
@@ -21,6 +24,7 @@ struct Info {
     shared: Arc<Shared>,
     size: u64,
     usage: BufferUsages,
+    map: Arc<Mapping>,
 }
 
 /// The same buffer, not the same contents.
@@ -35,6 +39,8 @@ impl Buffer {
     /// Not zeroed: that is the caller's.
     pub(super) fn new(shared: &Arc<Shared>, desc: &BufferDescriptor<'_>) -> Self {
         let raw = metal::new_buffer(&shared.raw, desc);
+        // `MAP_READ` and `MAP_WRITE` buffers are shared with the CPU (`metal::new_buffer`).
+        let seen = raw.storageMode() != MTLStorageMode::Private;
         let memory = (|c: &HalCounters| &c.buffer_memory) as fn(&HalCounters) -> &_;
         let mut with = shared.count(|c| &c.buffers, Some((memory, raw.length())));
         let kind = crate::gpu::memory::buffer_kind(desc.usage);
@@ -45,6 +51,7 @@ impl Buffer {
                 shared: shared.clone(),
                 size: desc.size,
                 usage: desc.usage,
+                map: Arc::new(Mapping::new(desc.mapped_at_creation, seen, desc.size)),
             }),
         )
     }
@@ -84,10 +91,14 @@ impl Buffer {
             Bound::Excluded(to) => *to,
             Bound::Unbounded => self.1.size,
         };
-        assert!(
-            from <= to && to <= self.1.size,
-            "gpu: {from}..{to} of {self:?}"
-        );
+        // Past the buffer: a validation error, and the part that is in it.
+        let (from, to) = if from <= to && to <= self.1.size {
+            (from, to)
+        } else {
+            self.invalid(format!("slice: {from}..{to} of {self:?}"));
+            let from = from.min(self.1.size);
+            (from, to.clamp(from, self.1.size))
+        };
         BufferSlice {
             buffer: self,
             offset: from,
@@ -95,8 +106,24 @@ impl Buffer {
         }
     }
 
-    /// The GPU sees the same memory, so there is nothing to do.
-    pub fn unmap(&self) {}
+    /// Unmapped. A buffer mapped when made in private storage gets the CPU's copy, through the
+    /// queue's `write_buffer` (`mapping.rs`); a shared one is the memory the GPU sees, so there is
+    /// nothing else to do.
+    pub fn unmap(&self) {
+        if let Some(bytes) = self.1.map.unmap() {
+            Queue(self.1.shared.clone()).write_buffer(self, 0, &bytes);
+        }
+    }
+
+    /// A validation error of this buffer's device.
+    fn invalid(&self, message: String) {
+        self.1.shared.errors.invalid(message);
+    }
+
+    /// Where the buffer's mapping is (WebGPU's `mapState`).
+    pub fn map_state(&self) -> BufferMapState {
+        self.1.map.state()
+    }
 }
 
 /// Part of a buffer, to draw from or to map.
@@ -108,38 +135,68 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done.
+    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
+    /// buffer's state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,
         callback: impl FnOnce(Result<(), crate::gpu::BufferAsyncError>) + Send + 'static,
     ) {
-        let shared = &self.buffer.1.shared;
-        shared.when_done(Box::new(move || callback(Ok(()))));
+        let map = self.buffer.1.map.clone();
+        map.pending();
+        self.buffer.1.shared.when_done(Box::new(move || {
+            map.mapped();
+            callback(Ok(()))
+        }));
     }
 
-    /// After `map_async` has called back.
+    /// After `map_async` has called back, or on a buffer mapped when made. Otherwise a validation
+    /// error, and zeros.
     pub fn get_mapped_range(&self) -> Mapped<'a> {
-        let usage = self.buffer.1.usage;
-        assert!(
-            usage.contains(BufferUsages::MAP_READ),
-            "gpu: {usage:?} cannot be read"
-        );
-        let start = self.buffer.0.contents().as_ptr().cast::<u8>();
-        Mapped(unsafe {
-            std::slice::from_raw_parts(start.add(self.offset as usize), self.size as usize)
+        Mapped(match self.start("read") {
+            Some(start) => {
+                Cow::Borrowed(unsafe { std::slice::from_raw_parts(start, self.size as usize) })
+            }
+            None => Cow::Owned(vec![0; self.size as usize]),
         })
+    }
+
+    /// To write: a buffer with `MAP_WRITE` after `map_async` has called back, or one mapped when
+    /// made. Otherwise a validation error, and bytes that go nowhere.
+    pub fn get_mapped_range_mut(&self) -> MappedMut<'a> {
+        match self.start("write") {
+            Some(start) => unsafe { MappedMut::new(start, self.size) },
+            None => MappedMut::nowhere(self.size),
+        }
+    }
+
+    /// The first byte of the slice in shared storage, or in the CPU's copy of a buffer mapped when
+    /// made.
+    fn start(&self, to: &str) -> Option<*mut u8> {
+        if let Some(start) = self.buffer.1.map.made_bytes(self.offset, self.size) {
+            return Some(start);
+        }
+        let state = self.buffer.1.map.state();
+        if state != BufferMapState::Mapped {
+            let buffer = self.buffer;
+            buffer.invalid(format!(
+                "{buffer:?} is {state:?}, not mapped: it cannot be mapped to {to}"
+            ));
+            return None;
+        }
+        let start = self.buffer.0.contents().as_ptr().cast::<u8>();
+        Some(unsafe { start.add(self.offset as usize) })
     }
 }
 
 /// Bytes of a buffer the GPU is done with.
 #[derive(Debug)]
-pub struct Mapped<'a>(&'a [u8]);
+pub struct Mapped<'a>(Cow<'a, [u8]>);
 
 impl Deref for Mapped<'_> {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        self.0
+        &self.0
     }
 }
 
@@ -168,6 +225,9 @@ pub struct RenderPipeline(pub(super) Kept<metal::RenderPipeline>);
 pub struct ComputePipeline(
     pub(super) Kept<metal::ComputePipeline>,
     Arc<[Option<Arc<GroupLayout>>]>,
+    /// For `get_bind_group_layout`'s empty layouts. Not counted: an object must not keep its
+    /// device's owner alive from the list of dropped objects.
+    std::sync::Weak<Shared>,
 );
 
 #[derive(Clone, Debug)]
@@ -177,9 +237,23 @@ pub struct Sampler(metal::Sampler);
 pub type SamplerKey = SamplerDescriptor<'static>;
 
 impl ComputePipeline {
+    /// The layout of group `index`, as WebGPU's `getBindGroupLayout`: an empty one for a group its
+    /// layout leaves out. At the device's `max_bind_groups` or past it, a validation error, and an
+    /// empty layout.
     pub fn get_bind_group_layout(&self, index: u32) -> BindGroupLayout {
-        let layout = self.1[index as usize].clone();
-        BindGroupLayout(layout.expect("gpu: a group of the layout"))
+        if let Some(Some(layout)) = self.1.get(index as usize) {
+            return BindGroupLayout(layout.clone());
+        }
+        let device = Device(self.2.upgrade().expect("gpu: the pipeline's device"));
+        let groups = device.0.limits.max_bind_groups;
+        if index >= groups {
+            let message = format!("get_bind_group_layout({index}): the device has {groups} groups");
+            device.0.errors.invalid(message);
+        }
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[],
+        })
     }
 }
 
@@ -198,12 +272,12 @@ fn stage(
     }
 }
 
-fn check(label: crate::gpu::Label<'_>, built: Result<(), metal::BuildError>) {
+fn check(shared: &Shared, label: crate::gpu::Label<'_>, built: Result<(), metal::BuildError>) {
     let label = label.unwrap_or("(unlabeled)");
     match built {
         Ok(()) => {}
-        Err(metal::BuildError::Shader(error)) => errors::invalid(format!("{label}: {error}")),
-        Err(metal::BuildError::Metal(error)) => errors::failed(format!("{label}: {error}")),
+        Err(metal::BuildError::Shader(error)) => shared.errors.invalid(format!("{label}: {error}")),
+        Err(metal::BuildError::Metal(error)) => shared.errors.failed(format!("{label}: {error}")),
     }
 }
 
@@ -216,7 +290,9 @@ impl Device {
             crate::gpu::ShaderSource::Wgsl(text) => ShaderSource::new(text),
         };
         if let Err(error) = source.parsed() {
-            errors::invalid(format!("shader {:?}: {error}", desc.label));
+            self.0
+                .errors
+                .invalid(format!("shader {:?}: {error}", desc.label));
         }
         ShaderModule(source.into())
     }
@@ -362,7 +438,7 @@ impl Device {
             }),
         };
         let (pipeline, built) = metal::RenderPipeline::new(&self.0.raw, &source);
-        check(desc.label, built);
+        check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.render_pipelines, None);
         RenderPipeline(Kept::with(&self.0.list, pipeline, with))
     }
@@ -382,9 +458,13 @@ impl Device {
             &layouts,
             &stage(desc.module, desc.entry_point, &desc.compilation_options),
         );
-        check(desc.label, built);
+        check(&self.0, desc.label, built);
         let with = self.0.count(|c| &c.compute_pipelines, None);
-        ComputePipeline(Kept::with(&self.0.list, pipeline, with), layouts)
+        ComputePipeline(
+            Kept::with(&self.0.list, pipeline, with),
+            layouts,
+            Arc::downgrade(&self.0),
+        )
     }
 
     fn layouts_of(&self, used: Vec<(u32, BindGroupLayoutEntry)>) -> Vec<Option<Arc<GroupLayout>>> {

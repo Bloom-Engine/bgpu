@@ -18,6 +18,8 @@ pub struct Shared {
     features: Features,
     limits: Limits,
     info: AdapterInfo,
+    /// Its loss (`gpu/device_errors.rs`); its errors are the browser's.
+    errors: crate::gpu::device_errors::DeviceErrors,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +37,17 @@ pub struct SubmissionIndex(());
 /// (`frame_ended`), as "error scope: <message>".
 #[derive(Debug)]
 pub struct ErrorScope(bool);
+
+/// On the web the scopes are the browser's, and a page makes its pipelines on its own thread:
+/// carried scopes only run the work.
+#[derive(Clone, Debug)]
+pub struct CarriedErrorScopes(());
+
+impl CarriedErrorScopes {
+    pub fn run<R>(&self, work: impl FnOnce() -> R) -> R {
+        work()
+    }
+}
 
 impl ErrorScope {
     pub fn pop(mut self) -> Ready<Option<super::Error>> {
@@ -58,6 +71,7 @@ impl Device {
             features,
             limits,
             info,
+            errors: Default::default(),
         }))
     }
 
@@ -121,12 +135,26 @@ impl Device {
         ErrorScope(false)
     }
 
+    /// As on the native backends; a page has one thread (`CarriedErrorScopes`).
+    pub fn carry_error_scopes(&self) -> CarriedErrorScopes {
+        CarriedErrorScopes(())
+    }
+
     /// The handler hears, at the end of a frame (`frame_ended`): an error nobody caught, what an
     /// error scope caught, and a pipeline that failed to compile, as "pipeline <label>:
     /// <message>". Errors from before the handler was set wait for it in the page's queue
     /// (`bloom_gpu.js`, 64 at most).
     pub fn on_uncaptured_error(&self, handler: Arc<dyn super::UncapturedErrorHandler>) {
         HANDLER.with(|slot| *slot.borrow_mut() = Some(handler));
+    }
+
+    /// Called once when the browser's device is lost, at the end of the frame that saw it
+    /// (`frame_ended`), also when the loss came before.
+    pub fn set_device_lost_callback(
+        &self,
+        callback: impl Fn(crate::gpu::DeviceLostReason, String) + Send + 'static,
+    ) {
+        self.0.errors.set_lost_callback(Box::new(callback));
     }
 }
 
@@ -151,27 +179,40 @@ impl Queue {
 
 /// Hands the errors the page has queued to the device's handler. A frame without errors is one
 /// call into the page and nothing else; without a handler the errors stay queued.
-pub fn frame_ended(_device: &Device, _queue: &Queue) {
+pub fn frame_ended(device: &Device, _queue: &Queue) {
     #[cfg(feature = "frame-buffer-check")]
-    crate::gpu::frame_buffer::check::frame_ended(_device, _queue);
+    crate::gpu::frame_buffer::check::frame_ended(device, _queue);
     if unsafe { imports::error_next() } != 0 {
-        deliver();
+        deliver(device);
     }
 }
 
 #[cold]
-fn deliver() {
-    let Some(handler) = HANDLER.with(|slot| slot.borrow().clone()) else {
-        return;
-    };
+fn deliver(device: &Device) {
+    let handler = HANDLER.with(|slot| slot.borrow().clone());
     loop {
         let len = unsafe { imports::error_next() } as usize;
         if len == 0 {
             return;
         }
+        let kind = unsafe { imports::error_kind() };
+        // Without a handler, errors wait for one; the device's loss is its callback's.
+        if kind < 3 && handler.is_none() {
+            return;
+        }
         let mut text = vec![0u8; len];
         let kind = unsafe { imports::error_take(text.as_mut_ptr()) };
         let description = String::from_utf8_lossy(&text).into_owned();
+        if kind >= 3 {
+            let reason = match kind {
+                4 => crate::gpu::DeviceLostReason::Destroyed,
+                _ => crate::gpu::DeviceLostReason::Unknown,
+            };
+            device.0.errors.lost(reason, description);
+            device.0.errors.tell();
+            continue;
+        }
+        let Some(handler) = &handler else { return };
         let source: crate::gpu::ErrorSource = description.clone().into();
         handler(match kind {
             1 => super::Error::OutOfMemory { source },

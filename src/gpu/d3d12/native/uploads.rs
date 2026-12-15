@@ -355,13 +355,12 @@ impl Queue {
         if data.is_empty() {
             return;
         }
-        crate::gpu::totals::uploaded(true, data.len());
         let size = data.len() as u64;
-        assert!(
-            offset + size <= buffer.size(),
-            "gpu: {} bytes at {offset} of {buffer:?}",
-            data.len()
-        );
+        if !crate::gpu::device_errors::fits(offset, size, buffer.size()) {
+            let message = format!("write_buffer: {size} bytes at {offset} of {buffer:?}");
+            return self.0.errors.invalid(message);
+        }
+        crate::gpu::totals::uploaded(true, data.len());
         let shared = &*self.0;
         let core = &shared.core;
         let mut state = shared.state();
@@ -483,10 +482,6 @@ pub fn plain(
 impl Device {
     pub fn create_buffer(&self, desc: &BufferDescriptor<'_>) -> Buffer {
         self.0.sweep();
-        assert!(
-            !desc.mapped_at_creation,
-            "gpu: no buffer is mapped when made"
-        );
         let buffer = Buffer::new(&self.0, desc);
         garbage_buffer(&self.0, &buffer);
         if buffer.unzeroed() {
