@@ -3,6 +3,8 @@ name: bgpu
 # bgpu's conformance kit (docs/rfc/0004-bgpu.md in Bloom-Engine/engine, section 5) on four devices: one
 # `ci/kit.sh <target>` each, which ends in "KIT PROVED NOTHING: <why>" (exit 2, red) when a row did
 # not run what it must. Moved from Bloom-Engine/engine with bgpu (RFC 0004 step 6c).
+# Before the kit: the source checks, formatting and clippy, bgpu built alone (and for the browser),
+# and the whole test suite with each system's default backend.
 
 on:
   push:
@@ -49,6 +51,74 @@ jobs:
         run: |
           python3 ci/check_workflow.py
           python3 ci/check_workflow.py --self-test
+
+  # Formatting and the strict clippy policy (correctness, suspicious, perf), on a Mac so that the
+  # Metal backend is the one clippy reads. They were Bloom-Engine/engine's fmt and clippy rows for bgpu.
+  lint:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
+      - name: clippy, the strict policy
+        if: always()
+        run: |
+          cargo clippy --release --locked --no-deps -- \
+            -A warnings \
+            -D clippy::correctness \
+            -D clippy::suspicious \
+            -D clippy::perf \
+            -A clippy::empty-line-after-doc-comments \
+            -A clippy::manual-memcpy \
+            -A clippy::not-unsafe-ptr-arg-deref \
+            -A clippy::cloned-ref-to-slice-refs
+
+  # bgpu as an outside program gets it: everything builds with its own lock, the browser's backend
+  # checks for wasm32, and the package ships the files a depending program reads from it (the
+  # external-backend template and stubs, the browser's bloom_gpu.js).
+  alone:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: cargo build --locked --all-targets (library, tests, examples)
+        run: cargo build --release --locked --all-targets
+      - name: cargo check for the browser (wasm32, --features web)
+        run: cargo check --release --locked --target wasm32-unknown-unknown --features web
+      - name: the package ships what a depending program reads
+        run: |
+          cargo package --list --locked > "$RUNNER_TEMP/package-files.txt"
+          wc -l < "$RUNNER_TEMP/package-files.txt"
+          missing=0
+          for file in tests/external_backend_template/mod.rs tests/external_backend_stub/mod.rs \
+            tests/external_backend_stub_d3d12/mod.rs src/gpu/webgpu/js/bloom_gpu.js ci/api_check.py; do
+            grep -qxF "$file" "$RUNNER_TEMP/package-files.txt" || { echo "not in the package: $file"; missing=1; }
+          done
+          exit "$missing"
+
+  # bgpu's whole test suite with each system's default backend, as `cargo test` gives it: without a
+  # GPU the device tests say "skip:" and pass (the kit jobs below are where they must run). They
+  # were Bloom-Engine/engine's shared-tests rows for bgpu.
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test --release --locked
+        run: cargo test --release --locked
 
   # Bloom's Vulkan on Mesa's lavapipe, validation layer on: the library's GPU tests, the Vulkan
   # test rig, the API tests (golden pictures, negotiation, ray queries and refits) and a window
