@@ -397,6 +397,11 @@ impl Shared {
         }
     }
 
+    /// Whether a map waits for writes that are not submitted yet (`when_unused`).
+    pub fn maps_held(&self) -> bool {
+        !self.state().held.is_empty()
+    }
+
     /// The number of the submission to come, which carries the writes of `Queue::write_buffer`
     /// since the last one: a buffer written is in use until it is done.
     pub fn next_submission(state: &State) -> u64 {
@@ -478,6 +483,11 @@ impl Device {
 
     pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
         use crate::gpu::{PollError, PollStatus};
+        // A map waits for writes not yet submitted (`when_unused`): they go now, in either
+        // mode, or a program that only polls would wait for ever.
+        if self.0.maps_held() {
+            self.0.submit(Vec::new(), Vec::new());
+        }
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {

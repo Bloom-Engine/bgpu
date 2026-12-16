@@ -291,13 +291,24 @@ fn map_async_after_write_buffer_waits_for_the_write() {
     queue.write_buffer(&written, 0, &bytes);
     assert_eq!(written.life().last_use(), before.number() + 1);
     let called = map_later(&written);
-    let _ = device.poll(gpu::PollType::Poll);
     assert!(!called.load(SeqCst), "the write is not submitted yet");
     assert_eq!(written.map_state(), BufferMapState::Pending);
-    let carried = queue.submit(None);
-    assert_eq!(carried.number(), before.number() + 1);
-    wait(&device);
-    assert!(called.load(SeqCst), "the map called back after the write");
+    // A program that only polls, and submits nothing more: the poll sends the write, so the map
+    // does call back.
+    let started = std::time::Instant::now();
+    while !called.load(SeqCst) {
+        let _ = device.poll(gpu::PollType::Poll);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "polls alone did not map a buffer written by write_buffer"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        queue.submit(None).number(),
+        before.number() + 2,
+        "the poll made the submission that carried the write"
+    );
     assert_eq!(written.slice(..).get_mapped_range().to_vec(), bytes);
     written.unmap();
     eprintln!("mapping: write then map: ok");
