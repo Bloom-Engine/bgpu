@@ -346,6 +346,8 @@ mod command_encoder {
     ) {
         encoder.platform_upscale(upscaler, inputs)
     }
+    /// With all of `RenderTargets`: a colour target's `resolve_target` and `depth_slice` are the
+    /// backend's to honour, and nothing here fails to compile if it does not.
     fn begin_render<'e>(
         encoder: &'e mut CommandEncoder,
         targets: &RenderTargets<'_>,

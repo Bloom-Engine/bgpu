@@ -80,14 +80,23 @@ pub struct RawView {
     pub height: u32,
     /// A kept view of a swapchain's image holds the swapchain as the image does.
     swap: Option<Arc<Swap>>,
+    /// Of a 3D view: the texture's depth at the view's first mip. `None` for every other view.
+    pub depth: Option<u32>,
+    /// Of a 3D view a pass has drawn into: a 2D view of each slice drawn into, made at its first
+    /// pass (`TextureView::slice`) and destroyed with this view. A framebuffer takes no 3D view.
+    slices: Mutex<Vec<(u32, vk::ImageView)>>,
 }
 
 impl Drop for RawView {
     fn drop(&mut self) {
         // The framebuffers made with it go first.
-        lock(&self.core.passes).forget_view(self.raw);
-        unsafe { self.core.raw.destroy_image_view(self.raw, None) };
-        self.core.count(|c| &c.texture_views, -1);
+        let slices = std::mem::take(&mut *lock(&self.slices));
+        let views = slices.iter().map(|(_, view)| *view);
+        for view in views.chain([self.raw]) {
+            lock(&self.core.passes).forget_view(view);
+            unsafe { self.core.raw.destroy_image_view(view, None) };
+            self.core.count(|c| &c.texture_views, -1);
+        }
     }
 }
 
@@ -169,6 +178,13 @@ impl Texture {
         }
         if !desc.view_formats.is_empty() {
             flags |= vk::ImageCreateFlags::MUTABLE_FORMAT;
+        }
+        // A pass draws into one slice of a 3D texture through a 2D view of that slice
+        // (`TextureView::slice`), which Vulkan gives only of an image made for it.
+        if desc.dimension == TextureDimension::D3
+            && desc.usage.contains(TextureUsages::RENDER_ATTACHMENT)
+        {
+            flags |= vk::ImageCreateFlags::TYPE_2D_ARRAY_COMPATIBLE;
         }
         let ty = match desc.dimension {
             TextureDimension::D1 => vk::ImageType::TYPE_1D,
@@ -462,6 +478,8 @@ impl Texture {
             width: size.width,
             height: size.height,
             swap: self.0.swap.clone().filter(|_| kept),
+            depth: (dimension == TextureViewDimension::D3).then_some(size.depth_or_array_layers),
+            slices: Mutex::new(Vec::new()),
         };
         let view = Kept::new(core, view);
         if kept {
@@ -484,6 +502,38 @@ impl TextureView {
     /// For the tracker: the image and the part of it this view shows.
     pub(super) fn state(&self) -> &Arc<ImageState> {
         &self.1.raw().state
+    }
+
+    /// A 2D view of slice `slice` of this 3D view's first mip, for a pass to draw into: made at
+    /// the slice's first pass and kept until the view goes. The image was made for it
+    /// (`TYPE_2D_ARRAY_COMPATIBLE`, with `RENDER_ATTACHMENT`); such a view is for a framebuffer
+    /// only, no shader reads through it.
+    pub(super) fn slice(&self, slice: u32) -> vk::ImageView {
+        let view = &*self.0;
+        let mut slices = lock(&view.slices);
+        if let Some((_, made)) = slices.iter().find(|(theirs, _)| *theirs == slice) {
+            return *made;
+        }
+        let core = &view.core;
+        let create = vk::ImageViewCreateInfo::default()
+            .image(self.1.raw().raw)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(core.depth.format(view.format))
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(aspect(view.format))
+                    .base_mip_level(view.mips.start)
+                    .level_count(1)
+                    .base_array_layer(slice)
+                    .layer_count(1),
+            );
+        let made = unsafe { core.raw.create_image_view(&create, None) }.unwrap_or_else(|e| {
+            let mip = view.mips.start;
+            panic!("gpu: no 2D view of slice {slice}, mip {mip} of a 3D texture to draw into: {e}")
+        });
+        core.count(|c| &c.texture_views, 1);
+        slices.push((slice, made));
+        made
     }
 }
 

@@ -407,18 +407,47 @@ impl CommandEncoder {
         let mut colors = Vec::with_capacity(targets.color.len());
         let mut clears = Vec::new();
         let mut resolves = Vec::new();
+        // WebGPU's rules of a depth slice, on the switch of the other checks. A pass that breaks
+        // them still begins: where they are off, slice 0 is drawn into.
+        let sliced = |color: &crate::gpu::ColorTarget<'_>| crate::gpu::targets::Sliced {
+            texture: std::sync::Arc::as_ptr(color.view.state()) as usize,
+            mip: color.view.raw().mips.start,
+            depth: color.view.raw().depth,
+            slice: color.depth_slice,
+        };
+        if checking {
+            let all: Vec<_> = targets
+                .color
+                .iter()
+                .map(|c| c.as_ref().map(sliced))
+                .collect();
+            if let Some(why) = crate::gpu::targets::depth_slice_refused(targets.label, &all) {
+                if !full {
+                    panic!("{why}");
+                }
+                self.shared.errors.recording(&mut recorder.invalid, why);
+            }
+        }
         for color in targets.color.iter().flatten() {
             if let Some(to) = color.resolve_target {
                 resolves.push(Resolve::new(color.view, to));
             }
             let raw = color.view.raw();
+            // Of a 3D view: the views of the one slice drawn into. The view's own are of every
+            // slice at once.
+            let slice = crate::gpu::targets::depth_slice(sliced(color))
+                .and_then(|slice| color.view.slice(slice));
             // A clear a float cannot carry: the integers themselves, through the view for
             // unordered access, before the target becomes one to draw to.
             let exact = match color.load {
                 LoadOp::Clear(c) => texture::exact_clear(raw, c),
                 LoadOp::Load => None,
             };
-            if let (Some(words), Some((slot, range))) = (exact, raw.clear.as_ref()) {
+            let clear = match &slice {
+                Some(slice) => slice.clear.as_ref(),
+                None => raw.clear.as_ref(),
+            };
+            if let (Some(words), Some((slot, range))) = (exact, clear) {
                 recorder.require(
                     color.view.state(),
                     raw.mips.start..raw.mips.start + 1,
@@ -451,8 +480,9 @@ impl CommandEncoder {
                 });
             }
             extent = (raw.width, raw.height);
-            let handle = raw
-                .rtv
+            let handle = slice
+                .map(|slice| slice.rtv)
+                .or(raw.rtv)
                 .expect("gpu: a view to draw to of a texture without the usage");
             colors.push(handle.handle);
             if let (LoadOp::Clear(c), None) = (color.load, exact) {

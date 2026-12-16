@@ -317,7 +317,28 @@ impl CommandEncoder {
         let full = self.shared.errors.full();
         let checking = full || crate::gpu::limit_check::on();
         let mut parts = Vec::new();
-        let mut target = |view: &super::TextureView, clear, store, layout| {
+        // WebGPU's rules of a depth slice, on the switch of the other checks. A pass that breaks
+        // them still begins: where they are off, slice 0 is drawn into.
+        let sliced = |color: &crate::gpu::ColorTarget<'_>| crate::gpu::targets::Sliced {
+            texture: std::sync::Arc::as_ptr(color.view.state()) as usize,
+            mip: color.view.raw().mips.start,
+            depth: color.view.raw().depth,
+            slice: color.depth_slice,
+        };
+        if checking {
+            let all: Vec<_> = targets
+                .color
+                .iter()
+                .map(|c| c.as_ref().map(sliced))
+                .collect();
+            if let Some(why) = crate::gpu::targets::depth_slice_refused(targets.label, &all) {
+                if !full {
+                    panic!("{why}");
+                }
+                self.shared.errors.recording(&mut recorder.invalid, why);
+            }
+        }
+        let mut target = |view: &super::TextureView, slice: Option<u32>, clear, store, layout| {
             let raw = view.raw();
             if checking {
                 parts.push(crate::gpu::usage_check::Part {
@@ -341,7 +362,8 @@ impl CommandEncoder {
             extent = (raw.width, raw.height, raw.layers.end - raw.layers.start);
             samples = view.texture().sample_count();
             record::Target {
-                view: raw.raw,
+                // Of a 3D view: a 2D view of the one slice, as a framebuffer takes no 3D view.
+                view: slice.map_or(raw.raw, |slice| view.slice(slice)),
                 format: core.depth.format(raw.format),
                 clear,
                 store: store == StoreOp::Store,
@@ -363,7 +385,8 @@ impl CommandEncoder {
                     }
                     None => color.store,
                 };
-                target(color.view, clear, store, layout)
+                let slice = crate::gpu::targets::depth_slice(sliced(color));
+                target(color.view, slice, clear, store, layout)
             });
         }
         let mut read_only = false;
@@ -396,7 +419,7 @@ impl CommandEncoder {
                 _ => (L::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false),
             };
             (
-                target(depth.view, clear, store, layout),
+                target(depth.view, None, clear, store, layout),
                 value,
                 stencil,
                 read_layout.then_some(layout),

@@ -1,6 +1,7 @@
 //! Tests only (feature `unwritten-check`): names the textures a pass can read
 //! before anything has written them. They read as zero, which the engine may or
-//! may not have meant. Whole textures, not mips or layers, in recording order.
+//! may not have meant. Whole textures, not mips, layers or the slices of a 3D texture (a pass
+//! into one slice counts as writing the texture), in recording order.
 
 use super::{BindGroup, Texture};
 use crate::gpu::metal;

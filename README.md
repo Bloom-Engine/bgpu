@@ -64,6 +64,8 @@ differences:
 - **Render passes.** A pass begins with `encoder.begin_render(&RenderTargets { .. })`, built from
   `ColorTarget::new(view, load, store)` and `DepthTarget`. There is no default store operation. A
   multisampled target resolves with `.with_resolve_target(&view)` (WebGPU's `resolveTarget`).
+  A target that is a 3D view names the slice it draws into with `.with_depth_slice(n)` (WebGPU's
+  `depthSlice`).
   A depth target's stencil takes its own load and store with `.with_stencil(load, store)`; left
   unsaid it follows the depth's load and is stored. A pass with occlusion queries begins with
   `encoder.begin_render_occluded(&targets, &query_set)`. A depth target a pass tests against without

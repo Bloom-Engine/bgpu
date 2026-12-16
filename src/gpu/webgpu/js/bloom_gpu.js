@@ -392,8 +392,8 @@ export function createBloomGpu(device, canvas, adapter) {
     },
     /** Words: the number of colour targets, then the depth target as 9 words (view or 0, depth load, depth store,
      *  depth clear as f32, depth read-only, stencil load, stencil store, stencil clear, stencil read-only; a load of 2
-     *  means the format has no such aspect), then 8 words for each colour target: view (0: none), resolve target,
-     *  load, store, and the clear colour as four f32. */
+     *  means the format has no such aspect), then 9 words for each colour target: view (0: none), resolve target,
+     *  load, store, the clear colour as four f32, and the depth slice plus one (0: none). */
     render_pass_begin(encoder, ptr) {
       const m = words(), f = state.f32;
       let i = ptr >> 2;
@@ -401,7 +401,7 @@ export function createBloomGpu(device, canvas, adapter) {
       const count = m[i];
       const d = i + 1;
       i += 10;
-      for (let n = 0; n < count; n++, i += 8) {
+      for (let n = 0; n < count; n++, i += 9) {
         if (!m[i]) {
           colorAttachments.push(null);
           continue;
@@ -409,6 +409,7 @@ export function createBloomGpu(device, canvas, adapter) {
         const a = { view: objects[m[i]], loadOp: N.load[m[i + 2]], storeOp: N.store[m[i + 3]] };
         if (m[i + 1]) a.resolveTarget = objects[m[i + 1]];
         if (m[i + 2]) a.clearValue = { r: f[i + 4], g: f[i + 5], b: f[i + 6], a: f[i + 7] };
+        if (m[i + 8]) a.depthSlice = m[i + 8] - 1;
         colorAttachments.push(a);
       }
       const descriptor = { colorAttachments };
