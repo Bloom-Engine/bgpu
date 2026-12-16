@@ -60,8 +60,9 @@ pub struct FrameReport {
     pub passes: Vec<PassTime>,
     /// Passes that asked for timing after the frame's `max_passes` were given out.
     pub dropped: u32,
-    /// Passes left out because their end was not after their beginning: an empty pass on some
-    /// drivers, or a pass that was labelled and never submitted.
+    /// Passes left out because a timestamp was not written or their end was not after their
+    /// beginning: a pass that draws nothing on some drivers (Metal writes no end for a pass that
+    /// only clears), or a pass that was labelled and never submitted.
     pub skipped: u32,
 }
 
@@ -269,6 +270,10 @@ impl PassTimings {
 
     /// Forgets the frame being recorded: for a frame that is never submitted, or when timing is
     /// switched off part way. Its slot stays free and no report comes of it.
+    ///
+    /// The slot is free at once, so the next frame may write the same queries: call this only
+    /// when the frame's timed passes are never submitted, or the GPU has finished them. The same
+    /// holds for `end_frame` on a frame that was not resolved.
     pub fn discard_frame(&mut self) {
         if let Some(at) = self.current.take() {
             let slot = &mut self.slots[at];
@@ -381,6 +386,12 @@ impl PassTimings {
     }
 }
 
+/// Whether a resolved timestamp is one the GPU wrote: not 0 (never written) and not all ones
+/// (the device could not take it).
+fn written(tick: u64) -> bool {
+    tick != 0 && tick != u64::MAX
+}
+
 /// A frame's report from its resolved timestamps (`data`, 8 bytes a query, in ticks of
 /// `period_ns` nanoseconds). Times are counted from the earliest beginning among the passes
 /// kept: the ticks themselves are large, and the period is a single-precision number.
@@ -398,8 +409,12 @@ fn report_of(
     let mut skipped = 0;
     for (label, begin, end) in pending {
         match (tick(begin), tick(end)) {
-            // An end that was never written reads 0.
-            (Some(begin), Some(end)) if end > begin => kept.push((label, begin, end)),
+            // A timestamp that was never written reads 0, and one the device could not take
+            // reads all ones (Metal). Either as a beginning would become the frame's earliest
+            // tick and put every other time of the report out by hours.
+            (Some(begin), Some(end)) if written(begin) && written(end) && end > begin => {
+                kept.push((label, begin, end))
+            }
             _ => skipped += 1,
         }
     }
@@ -446,15 +461,29 @@ mod tests {
     fn a_report_is_relative_to_its_first_pass_and_says_what_it_left_out() {
         // Ticks of 2.5 ns, far from zero. The second pass never wrote its end.
         let base = 1u64 << 60;
-        let data = ticks(&[base + 100, base + 300, base + 400, 0, base + 40, base + 140]);
+        // Then a beginning never written, and an end the device could not take.
+        let data = ticks(&[
+            base + 100,
+            base + 300,
+            base + 400,
+            0,
+            base + 40,
+            base + 140,
+            0,
+            base + 500,
+            base + 10,
+            u64::MAX,
+        ]);
         let pending = vec![
             (Cow::Borrowed("a"), 0, 1),
             (Cow::Borrowed("unwritten"), 2, 3),
             (Cow::Borrowed("a"), 4, 5),
-            (Cow::Borrowed("past the data"), 6, 7),
+            (Cow::Borrowed("no beginning"), 6, 7),
+            (Cow::Borrowed("an end not taken"), 8, 9),
+            (Cow::Borrowed("past the data"), 10, 11),
         ];
         let report = report_of(&data, pending, 2.5);
-        assert_eq!(report.skipped, 2);
+        assert_eq!(report.skipped, 4);
         // The same label twice stays two entries, in the order asked.
         let passes: Vec<(&str, u64, u64)> = report
             .passes
@@ -490,12 +519,58 @@ mod tests {
         .ok()
     }
 
-    /// One frame of `passes` clears, each timed under `frame`'s own label, and submitted.
+    /// A triangle over half the target, and a compute shader that writes a buffer: a pass that
+    /// only clears has no vertex or fragment work, and Metal never writes its end.
+    const SHADER: &str = "
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    var corners = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0));
+    return vec4<f32>(corners[i], 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }
+@group(0) @binding(0) var<storage, read_write> words: array<u32>;
+@compute @workgroup_size(64) fn cs(@builtin(global_invocation_id) id: vec3<u32>) {
+    words[id.x] = id.x;
+}
+";
+
+    fn shader(device: &gpu::Device) -> gpu::ShaderModule {
+        device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("timed"),
+            source: gpu::ShaderSource::Wgsl(SHADER.into()),
+        })
+    }
+
+    fn triangle(device: &gpu::Device, format: gpu::TextureFormat) -> gpu::RenderPipeline {
+        let module = shader(device);
+        device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("timed"),
+            layout: None,
+            vertex: gpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: gpu::MultisampleState::default(),
+            fragment: Some(gpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// One frame of `passes` draws, each timed under `frame`'s own label, and submitted.
     fn frame(
         timings: &mut PassTimings,
         device: &gpu::Device,
         queue: &gpu::Queue,
-        view: &gpu::TextureView,
+        (view, pipeline): (&gpu::TextureView, &gpu::RenderPipeline),
         frame: u64,
         passes: u32,
     ) {
@@ -514,12 +589,14 @@ mod tests {
                 "frame {frame}: pass {pass} is not timed"
             );
             // The pass ends where it goes out of scope.
-            let _pass = encoder.begin_render(&gpu::RenderTargets {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
                 label: Some("timed"),
                 color: &color,
                 depth: None,
                 timestamps,
             });
+            pass.set_pipeline(pipeline);
+            pass.draw(0..3, 0..1);
         }
         timings.resolve(&mut encoder);
         queue.submit([encoder.finish()]);
@@ -563,6 +640,8 @@ mod tests {
         let usage = gpu::TextureUsages::RENDER_ATTACHMENT;
         let target = super::super::resolve_tests::target(&device, 1, usage);
         let view = target.create_view(&Default::default());
+        let pipeline = triangle(&device, target.format());
+        let drawn = (&view, &pipeline);
         let mut timings = PassTimings::with_slots(&device, &queue, 8, 4).expect("the feature");
 
         let mut reports = Vec::new();
@@ -573,7 +652,7 @@ mod tests {
                     &mut timings,
                     &device,
                     &queue,
-                    &view,
+                    drawn,
                     number,
                     number as u32 % 4 + 1,
                 );
@@ -599,7 +678,7 @@ mod tests {
         // A frame past the slots, with none read back, is counted and not timed; a discarded
         // frame leaves no report; a waited frame gives its own.
         let mut timings = PassTimings::with_slots(&device, &queue, 8, 1).expect("the feature");
-        frame(&mut timings, &device, &queue, &view, 0, 1);
+        frame(&mut timings, &device, &queue, drawn, 0, 1);
         timings.ask();
         assert!(timings.render_pass("no slot").is_none());
         assert_eq!(timings.frames_not_kept(), 1);
@@ -611,9 +690,61 @@ mod tests {
         assert_eq!(timings.take_reports().len(), 1);
         assert!(timings.render_pass("thrown away").is_some());
         timings.discard_frame();
-        frame(&mut timings, &device, &queue, &view, 1, 2);
+        frame(&mut timings, &device, &queue, drawn, 1, 2);
         let waited = timings.wait_report(&device).expect("this frame's report");
         assert_eq!(waited.frame, 1);
         check(&waited);
+    }
+
+    /// A compute pass is timed as a render pass is.
+    #[test]
+    fn a_compute_pass_is_timed() {
+        let Some((device, queue)) = timing_device() else {
+            return;
+        };
+        let module = shader(&device);
+        let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+            label: Some("timed"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let words = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("timed"),
+            size: 64 * 64 * 4,
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("timed"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[gpu::BindGroupEntry {
+                binding: 0,
+                resource: words.as_entire_binding(),
+            }],
+        });
+        let mut timings = PassTimings::new(&device, &queue, 1).expect("the feature");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                label: Some("timed"),
+                timestamp_writes: timings.compute_pass("compute"),
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(64, 1, 1);
+        }
+        assert!(timings.compute_pass("one too many").is_none());
+        timings.resolve(&mut encoder);
+        queue.submit([encoder.finish()]);
+        let report = timings.wait_report(&device).expect("this frame's report");
+        assert_eq!(
+            (report.passes.len(), report.skipped, report.dropped),
+            (1, 0, 1),
+            "{report:?}"
+        );
+        eprintln!("pass timings: compute {} ns", report.busy_ns());
     }
 }
