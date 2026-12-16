@@ -198,7 +198,8 @@ mod surface {
             ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
         });
         let window = window::Window::new(SIZE);
-        let surface = unsafe { instance.create_surface_unsafe(window.target()) }.unwrap();
+        let surface = unsafe { instance.create_surface_unsafe(window.target()) }
+            .expect("Vulkan made no surface for the test's window: is the surface extension of this window system there?");
         let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
