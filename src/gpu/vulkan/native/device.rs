@@ -52,6 +52,9 @@ pub struct State {
     running: VecDeque<Submission>,
     /// To be called by the next poll: nothing was running.
     ready: Vec<Callback>,
+    /// Maps of buffers that `Queue::write_buffer` wrote since the last submission: they wait
+    /// for the next one, which carries the write.
+    held: Vec<Callback>,
 }
 
 /// Freed when its commands are done, in the order of submission.
@@ -66,6 +69,14 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
+
+impl SubmissionIndex {
+    /// For the tests of `map_async`: what `Life::last_use` is compared with.
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> u64 {
+        self.0
+    }
+}
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -161,6 +172,9 @@ impl Shared {
         // nothing). Looked at under the state's lock, where `destroy` marks it.
         if self.errors.is_lost() {
             let last = state.last;
+            // No submission will carry them: the next poll calls them.
+            let held = std::mem::take(&mut state.held);
+            state.ready.extend(held);
             drop(state);
             drop(opened);
             for recorded in recorded {
@@ -203,14 +217,20 @@ impl Shared {
         }
         state.last += 1;
         let index = state.last;
+        // For `map_async`: the buffers these commands copy from or to are in use until they are
+        // done (`life.rs`).
+        for recorded in &all {
+            recorded.uses.submitted(index);
+        }
         let staging = state.staging.submitted();
+        let callbacks = std::mem::take(&mut state.held);
         state.running.push_back(Submission {
             index,
             fence,
             pools: all.into_iter().map(|recorded| recorded.pool).collect(),
             dropped,
             staging,
-            callbacks: Vec::new(),
+            callbacks,
         });
         drop(state);
         self.collect();
@@ -295,6 +315,11 @@ impl Shared {
             }
             let idle = state.running.is_empty();
             unused = self.unused_now(&state);
+            // A lost device submits nothing more: what waited for the next submission is called.
+            if self.errors.is_lost() {
+                let held = std::mem::take(&mut state.held);
+                state.ready.extend(held);
+            }
             (std::mem::take(&mut state.ready), idle)
         };
         // Without the lock: callbacks may submit, and an object may hold others of the list.
@@ -350,6 +375,37 @@ impl Shared {
             Some(submission) => submission.callbacks.push(callback),
             None => state.ready.push(callback),
         }
+    }
+
+    /// Calls `callback` in the first poll or submit after the last submission that used the
+    /// buffer of `life` is done: `map_async`. A buffer whose last use is not kept (`life.rs`)
+    /// waits for all that is submitted now, as `when_done`.
+    pub fn when_unused(&self, life: &crate::gpu::life::Life, callback: Callback) {
+        let mut state = self.state();
+        let last = match life.tracked() {
+            true => life.last_use(),
+            false => state.last,
+        };
+        // Written by `Queue::write_buffer` since the last submission: the next one carries it.
+        if last > state.last {
+            return state.held.push(callback);
+        }
+        // The last running submission not after its last use; none: all of them are done.
+        match state.running.iter_mut().rev().find(|s| s.index <= last) {
+            Some(submission) => submission.callbacks.push(callback),
+            None => state.ready.push(callback),
+        }
+    }
+
+    /// Whether a map waits for writes that are not submitted yet (`when_unused`).
+    pub fn maps_held(&self) -> bool {
+        !self.state().held.is_empty()
+    }
+
+    /// The number of the submission to come, which carries the writes of `Queue::write_buffer`
+    /// since the last one: a buffer written is in use until it is done.
+    pub fn next_submission(state: &State) -> u64 {
+        state.last + 1
     }
 
     /// False if `timeout` passed before.
@@ -427,6 +483,11 @@ impl Device {
 
     pub fn poll(&self, until: PollType) -> Result<crate::gpu::PollStatus, crate::gpu::PollError> {
         use crate::gpu::{PollError, PollStatus};
+        // A map waits for writes not yet submitted (`when_unused`): they go now, in either
+        // mode, or a program that only polls would wait for ever.
+        if self.0.maps_held() {
+            self.0.submit(Vec::new(), Vec::new());
+        }
         let waited = match until {
             PollType::Poll => false,
             PollType::Wait {

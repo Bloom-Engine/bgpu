@@ -261,6 +261,8 @@ impl CommandEncoder {
     #[inline(always)]
     pub(super) fn named(&mut self, life: &Life, what: impl FnOnce() -> String) -> bool {
         let errors = &self.open.0.errors;
+        // For `map_async`, which waits for the buffer's last use (`life.rs`).
+        self.uses.note(life);
         errors.uses(&mut self.invalid, &mut self.uses, life, what)
     }
 

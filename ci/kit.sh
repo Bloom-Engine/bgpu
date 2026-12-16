@@ -177,7 +177,8 @@ lines=("^integer clears: ok$" "^mapping: map_async to write: ok$" "^mapping: map
   "^validation features: ok$" "^every format: ok$" "^texture limits: ok$" "^texture data: ok$" "^refused depth: ok$"
   "^uncaught: ok$" "^invalid copy: ok$" "^timestamps refused: ok$" "^aspect copies: ok$" "^device destroy: ok$"
   "^depth slice: ok$" "^depth slice: two in a pass: ok$" "^depth slice: a mip: ok$" "^depth slice: integer clear: ok$"
-  "^depth slice: refused: ok$")
+  "^depth slice: refused: ok$"
+  "^mapping: last use: ok$" "^mapping: write then map: ok$")
 case "$target" in
   warp) ;;
   *) lines+=("^destroy refused: ok$") ;;

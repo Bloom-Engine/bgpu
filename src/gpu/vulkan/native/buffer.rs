@@ -152,7 +152,7 @@ impl Buffer {
         let raw = RawBuffer::new(&shared.core, desc.size, usage(wanted), host);
         let seen = !raw.allocation.mapped.is_null();
         // Made by a destroyed device: invalid, and no error says so (`Device::destroy`).
-        let life = Life::default();
+        let life = Life::of_buffer(desc.usage);
         if shared.errors.is_lost() {
             life.invalidate();
         }
@@ -297,8 +297,13 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
-    /// buffer's state is `Pending` until then, and `Mapped` after.
+    /// Calls back in the first poll after the buffer is free (`mapping.rs`). For a buffer whose
+    /// usage is mapping and copying alone (`MAP_READ` or `MAP_WRITE`, with `COPY_SRC`, `COPY_DST`
+    /// or neither: a readback or an upload buffer) that is when the last submission that named
+    /// it is done, or the one that carries a `Queue::write_buffer` to it (which the next poll
+    /// makes, if the program has not). For a buffer with any
+    /// other usage beside the mapping it is when all that is submitted now is done. The buffer's
+    /// state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,
@@ -316,10 +321,11 @@ impl<'a> BufferSlice<'a> {
             Some(shared) if shared.errors.is_lost() => callback(Err(crate::gpu::BufferAsyncError)),
             Some(shared) => {
                 map.pending();
-                shared.when_done(Box::new(move || {
+                let mapped = Box::new(move || {
                     map.mapped();
                     callback(Ok(()))
-                }))
+                });
+                shared.when_unused(&self.buffer.1.life, mapped)
             }
             None => callback(Err(crate::gpu::BufferAsyncError)),
         }

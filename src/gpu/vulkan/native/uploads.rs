@@ -171,6 +171,8 @@ impl Queue {
         if buffer.take_unzeroed() && (offset != 0 || size < buffer.size()) {
             state.zero_buffer(shared, buffer.raw().raw);
         }
+        // For `map_async`: the next submission carries this write (`life.rs`).
+        buffer.life().used(Shared::next_submission(&state));
         let (from, from_at) = state.staging.filled(core, data);
         let to = buffer.raw().raw;
         let commands = state
