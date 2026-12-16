@@ -211,6 +211,14 @@ later word holds. A change holds for what is made or checked afterwards.
 **Measurement.** A few switches change a backend only to compare it with itself. They are `BGPU_MEASURE_*`
 variables, read only with the `measure` feature, which is off by default (`src/gpu/measure.rs` lists them).
 
+## Memory
+
+`device.memory_report()` gives the live GPU memory of the process by kind (textures, vertex, index,
+uniform and other buffers, staging, the two kinds of acceleration structure), and
+`report.not_counted()` names the kinds the backend does not count, so that "no bytes" and "not
+counted" are different answers. Metal counts every kind. Vulkan, Direct3D 12 and the browser's
+WebGPU count none so far.
+
 ## Cooked shaders
 
 A backend cooks a shader (WGSL to SPIR-V, DXIL or a Metal library) when a pipeline asks for it. A pack made
