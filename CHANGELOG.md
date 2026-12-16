@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.1.0-alpha.5, not released yet
 
 - **`Device::memory_report()`:** live GPU memory by kind (`gpu::memory::MemoryReport`), with
   `not_counted()` naming the kinds the backend does not count. Metal counts every kind; Vulkan,
