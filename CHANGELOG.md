@@ -1,5 +1,14 @@
 # Changes
 
+## Not released yet
+
+- **`Device::memory_report()`:** live GPU memory by kind (`gpu::memory::MemoryReport`), with
+  `not_counted()` naming the kinds the backend does not count. Metal counts every kind; Vulkan,
+  Direct3D 12 and the browser's WebGPU count none so far and say so. The counts are the
+  process's, as `gpu::memory::live` already was.
+  **A backend of your own must add the method** (the API list, `src/gpu/api.rs`, has it): one that
+  counts nothing returns `MemoryReport::default()`.
+
 ## 0.1.0-alpha.4
 
 Since 0.1.0-alpha.3:

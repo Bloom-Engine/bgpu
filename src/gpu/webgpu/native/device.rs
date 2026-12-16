@@ -98,6 +98,12 @@ impl Device {
         Ok(super::PollStatus::QueueEmpty)
     }
 
+    /// Live GPU memory by kind (`gpu::memory`), and which kinds this backend does not count:
+    /// the browser says nothing of memory, so none is counted here.
+    /// The counts are the process's, not this device's alone.
+    pub fn memory_report(&self) -> crate::gpu::memory::MemoryReport {
+        crate::gpu::memory::report()
+    }
     /// The objects the engine holds, counted in the handle table when asked: nothing is counted
     /// while a frame is drawn. Texture memory and fences are not known here and stay zero.
     /// Without wgpu's feature `counters` (any build but the tests') the answer is nothing.

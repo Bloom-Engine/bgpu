@@ -70,6 +70,11 @@ impl Device {
     pub fn get_internal_counters(&self) -> InternalCounters {
         todo!()
     }
+    /// Live GPU memory by kind. A backend that counts nothing answers `MemoryReport::default()`:
+    /// every kind is then "not counted".
+    pub fn memory_report(&self) -> crate::gpu::memory::MemoryReport {
+        todo!()
+    }
     /// Called once, when the device is lost (or destroyed).
     pub fn set_device_lost_callback(
         &self,

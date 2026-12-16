@@ -45,6 +45,11 @@ impl Shared {
 }
 
 impl Device {
+    /// Live GPU memory by kind (`gpu::memory`), and which kinds this backend does not count.
+    /// The counts are the process's, not this device's alone.
+    pub fn memory_report(&self) -> crate::gpu::memory::MemoryReport {
+        crate::gpu::memory::report()
+    }
     /// Objects made here and not freed. Layouts, modules and samplers are not counted.
     pub fn get_internal_counters(&self) -> InternalCounters {
         (*self.0.counters).clone()

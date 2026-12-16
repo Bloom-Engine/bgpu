@@ -3,6 +3,10 @@
 //! freed: the bytes Metal gives for each (`allocatedSize`, or a buffer's length), so
 //! what is freed leaves the count when the object is, after the GPU is done with it.
 //! Elsewhere nothing counts, and `counted()` is false.
+//!
+//! A program asks its device: `Device::memory_report()` gives the live bytes of each kind, and
+//! says which kinds the backend does not count (`MemoryReport::not_counted`), so that "no bytes"
+//! and "not counted" are never the same answer.
 #![cfg_attr(not(bloom_metal), allow(dead_code))]
 
 use crate::gpu::BufferUsages;
@@ -28,6 +32,84 @@ pub enum Kind {
 }
 
 const KINDS: usize = 8;
+
+impl Kind {
+    /// Every kind, in the order they are declared.
+    pub const ALL: [Kind; KINDS] = [
+        Kind::Texture,
+        Kind::VertexBuffer,
+        Kind::IndexBuffer,
+        Kind::UniformBuffer,
+        Kind::OtherBuffer,
+        Kind::Staging,
+        Kind::Blas,
+        Kind::Tlas,
+    ];
+}
+
+/// What `Device::memory_report` gives: the live bytes of each kind this backend counts, and what
+/// the device says it has allocated in all. The counts are the process's: every device of the
+/// process adds to them, so two devices give the same report.
+///
+/// Bloom's Metal counts every kind. Vulkan, Direct3D 12 and the browser's WebGPU count none, so
+/// far: there every kind is in `not_counted`, and `total` is `None`. A backend of your own that
+/// counts nothing answers `MemoryReport::default()`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryReport {
+    live: [Option<u64>; KINDS],
+    /// All the memory the device has allocated for this process, where the system says
+    /// (`device_allocated`): the kinds, and what they do not count. `None` where it does not.
+    pub device_allocated: Option<u64>,
+}
+
+impl MemoryReport {
+    /// A report with these bytes for these kinds, and every other kind not counted: for a
+    /// backend that counts its own memory.
+    pub fn of(counted: &[(Kind, u64)], device_allocated: Option<u64>) -> Self {
+        let mut live = [None; KINDS];
+        for (kind, bytes) in counted {
+            live[*kind as usize] = Some(*bytes);
+        }
+        Self {
+            live,
+            device_allocated,
+        }
+    }
+
+    /// Live bytes of `kind`, or `None` when this backend does not count it.
+    pub fn live(&self, kind: Kind) -> Option<u64> {
+        self.live[kind as usize]
+    }
+
+    /// The kinds this backend does not count.
+    pub fn not_counted(&self) -> Vec<Kind> {
+        Kind::ALL
+            .into_iter()
+            .filter(|kind| self.live(*kind).is_none())
+            .collect()
+    }
+
+    /// The live bytes of the kinds that are counted, together; `None` when none is.
+    pub fn total(&self) -> Option<u64> {
+        let counted: Vec<u64> = self.live.iter().flatten().copied().collect();
+        (!counted.is_empty()).then(|| counted.iter().sum())
+    }
+}
+
+/// The report of this build's backend, now. `Device::memory_report` on Bloom's backends.
+pub fn report() -> MemoryReport {
+    if !counted() {
+        return MemoryReport::default();
+    }
+    let mut live = [None; KINDS];
+    for kind in Kind::ALL {
+        live[kind as usize] = Some(self::live(kind).max(0) as u64);
+    }
+    MemoryReport {
+        live,
+        device_allocated: device_allocated(),
+    }
+}
 static LIVE: [AtomicI64; KINDS] = [const { AtomicI64::new(0) }; KINDS];
 
 /// Whether this build's backend counts (Bloom's Metal).
@@ -186,6 +268,59 @@ mod tests {
         assert_eq!(live(Kind::Staging), before + 4096);
         drop(held);
         assert_eq!(live(Kind::Staging), before);
+    }
+
+    #[test]
+    fn a_report_says_what_is_not_counted() {
+        let none = MemoryReport::default();
+        assert_eq!(none.not_counted(), Kind::ALL.to_vec());
+        assert_eq!(none.total(), None);
+        assert_eq!(none.live(Kind::Texture), None);
+
+        let some = MemoryReport::of(&[(Kind::Texture, 100), (Kind::Staging, 0)], Some(4096));
+        assert_eq!(some.live(Kind::Texture), Some(100));
+        // Counted and empty is not "not counted".
+        assert_eq!(some.live(Kind::Staging), Some(0));
+        assert_eq!(some.total(), Some(100));
+        assert_eq!(some.not_counted().len(), KINDS - 2);
+        assert!(!some.not_counted().contains(&Kind::Staging));
+        assert_eq!(some.device_allocated, Some(4096));
+    }
+
+    /// The device's own answer, on whichever backend the build has: a backend that counts shows
+    /// a live buffer's bytes under its kind, and one that does not says so for every kind.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_device_reports_its_memory_or_says_it_does_not_count() {
+        let Some((device, _queue)) = crate::gpu::resolve_tests::device() else {
+            return;
+        };
+        const SIZE: u64 = 1 << 20;
+        let buffer = device.create_buffer(&crate::gpu::BufferDescriptor {
+            label: Some("memory report"),
+            size: SIZE,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let report = device.memory_report();
+        if counted() {
+            assert!(report.not_counted().is_empty(), "{report:?}");
+            // Other tests make and free objects at the same time, so the count is a floor.
+            let uniform = report.live(Kind::UniformBuffer).expect("counted");
+            assert!(
+                uniform >= SIZE,
+                "a live {SIZE}-byte uniform buffer, and {report:?}"
+            );
+            assert!(report.total().expect("counted") >= SIZE);
+            assert!(report.device_allocated.is_some());
+            eprintln!("memory report: {report:?}");
+        } else {
+            assert_eq!(report, MemoryReport::default());
+            assert_eq!(report.not_counted(), Kind::ALL.to_vec());
+            assert_eq!(report.total(), None);
+            eprintln!("memory report: this backend counts no kind");
+        }
+        drop(buffer);
     }
 
     #[test]
