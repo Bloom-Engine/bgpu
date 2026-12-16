@@ -91,6 +91,11 @@ objects! {
 /// Empties a destroyed buffer's or texture's memory when dropped, from the device's list
 /// (`life.rs`): Metal frees a purgeable resource's memory once it is emptied, and the object, never
 /// used again, goes with its last handle.
+///
+/// Not under Metal's debug layer (`MTL_DEBUG_LAYER=1`, Xcode's API validation): it counts a command
+/// buffer that was dropped uncommitted as using what it names for ever, and stops the program when
+/// that is emptied. A refused submit drops such command buffers. There the memory goes with the last
+/// handle too.
 #[derive(Debug)]
 pub enum Purge {
     Buffer(Buffer),
@@ -100,6 +105,13 @@ pub enum Purge {
 impl Drop for Purge {
     #[allow(unused_unsafe)]
     fn drop(&mut self) {
+        let object = match self {
+            Purge::Buffer(buffer) => buffer.as_object(),
+            Purge::Texture(texture) => texture.as_object(),
+        };
+        if object.class().name().to_bytes().starts_with(b"MTLDebug") {
+            return;
+        }
         let empty = MTLPurgeableState::Empty;
         match self {
             Purge::Buffer(buffer) => unsafe { buffer.setPurgeableState(empty) },
