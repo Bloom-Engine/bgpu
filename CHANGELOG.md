@@ -1,0 +1,22 @@
+# Changes
+
+## 0.1.0-alpha.4
+
+Since 0.1.0-alpha.3:
+
+- **Vulkan on macOS (MoltenVK):** a surface made from an AppKit view gets a `CAMetalLayer`, as the
+  Metal backend's does. Before, a surface made from a plain `NSView` offered no formats, and every
+  `get_current_texture` came back `Outdated`.
+- **Metal:** building an acceleration structure on a device without `EXPERIMENTAL_RAY_QUERY` (a
+  virtual GPU, for one) is a panic that names the feature. Before, it was an Objective-C exception
+  that aborted the process.
+- **The API list:** `src/gpu/api.rs` is bgpu's own list of what a backend provides (it was
+  `interface.rs`, the engine's subset). A backend written from scratch works from this list.
+- **Tests:** bgpu's API tests (`tests/`) take turns on WARP, Windows' software adapter, as the
+  library's own tests already did: run in parallel there they die inside WARP's threads. Only the
+  tests change; the library does not.
+- **The repository:** bgpu is developed at <https://github.com/Bloom-Engine/bgpu>. Its conformance
+  kit (`ci/kit.sh`) runs the tests on lavapipe (Linux and Windows), WARP and Metal; the workflow
+  also holds formatting, clippy, a build of every target, and the browser's backend for wasm32.
+
+No API was removed.

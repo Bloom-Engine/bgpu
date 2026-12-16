@@ -26,14 +26,20 @@ A crate that depends on bgpu can learn the backend in its own build script: bgpu
 
 ## Using it
 
-Until bgpu is published, depend on it from git:
+bgpu is on crates.io as an alpha. Name the version exactly: the API still changes between alphas
+([CHANGELOG.md](CHANGELOG.md) says how).
 
 ```toml
 [dependencies]
-bgpu = { git = "https://github.com/Bloom-Engine/engine", branch = "main" }
+bgpu = "=0.1.0-alpha.4"
 ```
 
-Cargo finds the package inside the repository by its name. Pin a `rev` for a build that must not move.
+Or from git, for what is not released yet. Pin a `rev` for a build that must not move.
+
+```toml
+[dependencies]
+bgpu = { git = "https://github.com/Bloom-Engine/bgpu", branch = "main" }
+```
 
 The names follow wgpu 29's (`Instance`, `Adapter`, `Device`, `Queue`, the descriptors), with these
 differences:
