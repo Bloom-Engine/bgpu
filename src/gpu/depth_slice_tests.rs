@@ -148,7 +148,7 @@ fn read(
         let at = ((z * size + y) * row + x * 4) as usize;
         [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
     };
-    let slice = |z| (0..size * size).map(|i| texel(z, i / size, i % size));
+    let slice = |z| (0..size * size).map(move |i| texel(z, i / size, i % size));
     (0..size).map(|z| slice(z).collect()).collect()
 }
 
