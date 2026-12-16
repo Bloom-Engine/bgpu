@@ -45,8 +45,10 @@ failed() {
 }
 # With --nocapture and tests in parallel, a test's own line can land behind the harness's
 # unfinished line of another test: "test <name> ... validation features: ok", and that test's
-# "ok" alone on the next line. A line asked for at a line's start is met there too.
-after_test='(^|^test [^ ]+ \.\.\. )'
+# "ok" alone on the next line. A line asked for at a line's start is met there too. The harness
+# also writes "ok" and its line end apart, so the line can land right behind the "ok":
+# "test <name> ... okdevice negotiation: a limit too far: refused" (seen on lavapipe-windows).
+after_test='(^|^test [^ ]+ \.\.\. (ok)?)'
 # need <log> <pattern> <what>: the log has a line matching the pattern, or the row proved nothing.
 need() {
   local pattern="$2"
@@ -56,11 +58,12 @@ need() {
   grep -qE "$pattern" "$out/$1" || nothing "$3 (no line '$2' in $1)"
 }
 # passed <log> <test>: the harness says ok for the test, on the test's line or, when another
-# test's line came between, alone on a later line before the next test's.
+# test's line came between, at the start of a later line before the next test's. Another test's
+# line may stand right behind the "ok" in both places.
 passed() {
   awk -v t="test $2 ... " '
-    index($0, t) == 1 { if (substr($0, length(t) + 1) == "ok") found = 1; else pend = 1; next }
-    pend && $0 == "ok" { found = 1; pend = 0 }
+    index($0, t) == 1 { if (substr($0, length(t) + 1, 2) == "ok") found = 1; else pend = 1; next }
+    pend && index($0, "ok") == 1 { found = 1; pend = 0 }
     pend && /^test / { pend = 0 }
     END { exit !found }' "$out/$1" || nothing "the test $2 did not run and pass (no ok for it in $1)"
 }
@@ -212,7 +215,7 @@ esac
 row api.log "bgpu's API tests on $target" \
   cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
   --test ray_query_trace --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
-pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. )?golden: ([0-9]+) pictures$/\2/p' "$out/api.log" | head -1)"
+pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. (ok)?)?golden: ([0-9]+) pictures$/\3/p' "$out/api.log" | head -1)"
 [ -n "$pictures" ] || nothing "the golden pictures did not run"
 judged="$(grep -cE "${after_test}golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
 [ "$judged" = "$pictures" ] || nothing "$judged of $pictures golden pictures were judged"
