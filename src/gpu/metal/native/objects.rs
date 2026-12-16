@@ -51,7 +51,7 @@ impl Buffer {
         let kind = crate::gpu::memory::buffer_kind(desc.usage);
         with.push(Box::new(crate::gpu::memory::Held::new(kind, raw.length())));
         // Made by a destroyed device: invalid, and no error says so (`Device::destroy`).
-        let life = Life::default();
+        let life = Life::of_buffer(desc.usage);
         if shared.errors.is_lost() {
             life.invalidate();
         }
@@ -191,10 +191,12 @@ impl<'a> BufferSlice<'a> {
         }
         let map = self.buffer.1.map.clone();
         map.pending();
-        self.buffer.1.shared.when_done(Box::new(move || {
+        let mapped = Box::new(move || {
             map.mapped();
             callback(Ok(()))
-        }));
+        });
+        let buffer = &self.buffer.1;
+        buffer.shared.when_unused(&buffer.life, mapped);
     }
 
     /// After `map_async` has called back, or on a buffer mapped when made. Otherwise a validation

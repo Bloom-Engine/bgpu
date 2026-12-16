@@ -55,6 +55,9 @@ pub struct State {
     running: VecDeque<Submission>,
     /// To be called by the next poll: nothing was running.
     ready: Vec<Callback>,
+    /// Maps of buffers that `Queue::write_buffer` wrote since the last submission: they wait
+    /// for the next one, which carries the write.
+    held: Vec<Callback>,
 }
 
 impl std::fmt::Debug for State {
@@ -82,6 +85,14 @@ impl Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
+
+impl SubmissionIndex {
+    /// For the tests of `map_async`: what `Life::last_use` is compared with.
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> u64 {
+        self.0
+    }
+}
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -166,12 +177,28 @@ impl Shared {
         kept: Dropped,
         opened: Vec<Open>,
     ) -> SubmissionIndex {
+        self.submit_using(commands, fresh, kept, opened, &[])
+    }
+
+    /// As `submit`; `used` is what the commands name, for `map_async`: the buffers they copy
+    /// from or to are in use until they are done (`life.rs`).
+    pub fn submit_using(
+        &self,
+        commands: impl IntoIterator<Item = metal::CommandBuffer>,
+        fresh: impl IntoIterator<Item = FirstUses>,
+        kept: Dropped,
+        opened: Vec<Open>,
+        used: &[crate::gpu::life::Uses],
+    ) -> SubmissionIndex {
         let mut state = self.state();
         // Lost or destroyed: nothing more runs (WebGPU's submit to a destroyed device does
         // nothing), looked at under the state's lock, where `destroy` marks it. Not committed,
         // the command buffers go; what they kept goes with them.
         if self.errors.is_lost() {
             let last = state.last;
+            // No submission will carry them: the next poll calls them.
+            let held = std::mem::take(&mut state.held);
+            state.ready.extend(held);
             drop(state);
             drop((opened, kept));
             drop(commands.into_iter().collect::<Vec<_>>());
@@ -200,13 +227,17 @@ impl Shared {
         dropped.extend(kept);
         state.last += 1;
         let index = state.last;
+        for uses in used {
+            uses.submitted(index);
+        }
         let staging = state.staging.submitted();
+        let callbacks = std::mem::take(&mut state.held);
         state.running.push_back(Submission {
             index,
             commands: list,
             _dropped: dropped,
             staging,
-            callbacks: Vec::new(),
+            callbacks,
         });
         drop(state);
         self.collect();
@@ -257,6 +288,11 @@ impl Shared {
             }
             let idle = state.running.is_empty();
             unused = self.unused(&state);
+            // A lost device submits nothing more: what waited for the next submission is called.
+            if self.errors.is_lost() {
+                let held = std::mem::take(&mut state.held);
+                state.ready.extend(held);
+            }
             (std::mem::take(&mut state.ready), idle)
         };
         for submission in &done {
@@ -338,6 +374,32 @@ impl Shared {
             Some(submission) => submission.callbacks.push(callback),
             None => state.ready.push(callback),
         }
+    }
+
+    /// Calls `callback` in the first poll or submit after the last submission that used the
+    /// buffer of `life` is done: `map_async`. A buffer whose last use is not kept (`life.rs`)
+    /// waits for all that is submitted now, as `when_done`.
+    pub fn when_unused(&self, life: &crate::gpu::life::Life, callback: Callback) {
+        let mut state = self.state();
+        let last = match life.tracked() {
+            true => life.last_use(),
+            false => state.last,
+        };
+        // Written by `Queue::write_buffer` since the last submission: the next one carries it.
+        if last > state.last {
+            return state.held.push(callback);
+        }
+        // The last running submission not after its last use; none: all of them are done.
+        match state.running.iter_mut().rev().find(|s| s.index <= last) {
+            Some(submission) => submission.callbacks.push(callback),
+            None => state.ready.push(callback),
+        }
+    }
+
+    /// The number of the submission to come, which carries the writes of `Queue::write_buffer`
+    /// since the last one: a buffer written is in use until it is done.
+    pub fn next_submission(state: &State) -> u64 {
+        state.last + 1
     }
 
     /// False if `timeout` passed before.
@@ -422,6 +484,7 @@ impl Queue {
     ) -> SubmissionIndex {
         let (mut raw, mut kept, mut open) = (Vec::with_capacity(1), Vec::new(), Vec::new());
         let (mut fresh, mut invalid) = (Vec::new(), Vec::new());
+        let mut used = Vec::with_capacity(1);
         for commands in commands {
             raw.push(commands.raw);
             fresh.push(commands.fresh);
@@ -433,13 +496,14 @@ impl Queue {
                 invalid_now.set("it names a buffer or texture destroyed since it was recorded");
             }
             invalid.push(invalid_now);
+            used.push(commands.uses);
         }
         // One is invalid (`Validation::Full`): none goes, as in WebGPU; the writes so far do.
         // Never committed, the command buffers and what was made for them alone just drop.
         if self.0.errors.refuse(&invalid) {
             return self.0.submit(Vec::new(), Vec::new(), Vec::new(), open);
         }
-        self.0.submit(raw, fresh, kept, open)
+        self.0.submit_using(raw, fresh, kept, open, &used)
     }
 
     pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {

@@ -159,6 +159,10 @@ impl Queue {
         }
         crate::gpu::totals::uploaded(true, data.len());
         state.zero_first(&self.0, buffer.raw().as_object());
+        // For `map_async`: the next submission carries this write (`life.rs`).
+        buffer
+            .life()
+            .used(super::queue::Shared::next_submission(&state));
         let (block, at) = state.staging.filled(&self.0.raw, data);
         let blit = state.blit(&self.0);
         unsafe {

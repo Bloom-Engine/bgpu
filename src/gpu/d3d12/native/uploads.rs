@@ -374,6 +374,8 @@ impl Queue {
         let mut state = shared.state();
         let raw = buffer.raw();
         state.hold(Written::Buffer(raw.clone()));
+        // For `map_async`: the next submission carries this write (`life.rs`).
+        buffer.life().used(Shared::next_submission(&state));
         if buffer.take_unzeroed() && (offset != 0 || size < buffer.size()) {
             state.fill_buffer(shared, &raw.raw, raw.size, false);
         }

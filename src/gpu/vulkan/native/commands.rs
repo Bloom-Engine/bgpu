@@ -269,6 +269,8 @@ impl CommandEncoder {
             .recorder
             .as_mut()
             .expect("gpu: an encoder not finished");
+        // For `map_async`, which waits for the buffer's last use (`life.rs`).
+        recorder.uses.note(life);
         recorder.named(&self.shared.errors, life, what)
     }
 

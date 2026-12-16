@@ -152,7 +152,7 @@ impl Buffer {
         let raw = RawBuffer::new(&shared.core, desc.size, usage(wanted), host);
         let seen = !raw.allocation.mapped.is_null();
         // Made by a destroyed device: invalid, and no error says so (`Device::destroy`).
-        let life = Life::default();
+        let life = Life::of_buffer(desc.usage);
         if shared.errors.is_lost() {
             life.invalidate();
         }
@@ -316,10 +316,11 @@ impl<'a> BufferSlice<'a> {
             Some(shared) if shared.errors.is_lost() => callback(Err(crate::gpu::BufferAsyncError)),
             Some(shared) => {
                 map.pending();
-                shared.when_done(Box::new(move || {
+                let mapped = Box::new(move || {
                     map.mapped();
                     callback(Ok(()))
-                }))
+                });
+                shared.when_unused(&self.buffer.1.life, mapped)
             }
             None => callback(Err(crate::gpu::BufferAsyncError)),
         }

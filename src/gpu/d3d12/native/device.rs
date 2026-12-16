@@ -53,6 +53,9 @@ pub struct State {
     last: u64,
     running: VecDeque<Submission>,
     ready: Vec<Callback>,
+    /// Maps of buffers that `Queue::write_buffer` wrote since the last submission: they wait
+    /// for the next one, which carries the write.
+    held: Vec<Callback>,
 }
 
 /// A buffer or texture the writes write into.
@@ -85,6 +88,14 @@ struct Submission {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SubmissionIndex(u64);
+
+impl SubmissionIndex {
+    /// For the tests of `map_async`: what `Life::last_use` is compared with.
+    #[cfg(test)]
+    pub(crate) fn number(&self) -> u64 {
+        self.0
+    }
+}
 
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
@@ -168,6 +179,9 @@ impl Shared {
         // nothing). Looked at under the state's lock, where `destroy` marks it.
         if self.errors.is_lost() {
             let last = state.last;
+            // No submission will carry them: the next poll calls them.
+            let held = std::mem::take(&mut state.held);
+            state.ready.extend(held);
             drop(state);
             drop(opened);
             for recorded in recorded {
@@ -185,6 +199,11 @@ impl Shared {
         }
         state.last += 1;
         let index = state.last;
+        // For `map_async`: the buffers these commands copy from or to are in use until they are
+        // done (`life.rs`).
+        for recorded in &all {
+            recorded.lives.submitted(index);
+        }
         {
             let queue = lock(&core.queue);
             if !lists.is_empty() {
@@ -202,13 +221,14 @@ impl Shared {
         }
         let staging = state.staging.submitted();
         let written = std::mem::take(&mut state.written);
+        let callbacks = std::mem::take(&mut state.held);
         state.running.push_back(Submission {
             index,
             pools: all.into_iter().map(|recorded| recorded.pool).collect(),
             dropped,
             written,
             staging,
-            callbacks: Vec::new(),
+            callbacks,
         });
         drop(state);
         self.collect();
@@ -242,6 +262,11 @@ impl Shared {
             let done = self.finished(&mut state);
             let idle = state.running.is_empty();
             unused = self.unused_now(&state);
+            // A lost device submits nothing more: what waited for the next submission is called.
+            if self.errors.is_lost() {
+                let held = std::mem::take(&mut state.held);
+                state.ready.extend(held);
+            }
             (std::mem::take(&mut state.ready), done, idle)
         };
         for callback in ready
@@ -335,6 +360,32 @@ impl Shared {
             Some(submission) => submission.callbacks.push(callback),
             None => state.ready.push(callback),
         }
+    }
+
+    /// Calls `callback` in the first poll or submit after the last submission that used the
+    /// buffer of `life` is done: `map_async`. A buffer whose last use is not kept (`life.rs`)
+    /// waits for all that is submitted now, as `when_done`.
+    pub fn when_unused(&self, life: &crate::gpu::life::Life, callback: Callback) {
+        let mut state = self.state();
+        let last = match life.tracked() {
+            true => life.last_use(),
+            false => state.last,
+        };
+        // Written by `Queue::write_buffer` since the last submission: the next one carries it.
+        if last > state.last {
+            return state.held.push(callback);
+        }
+        // The last running submission not after its last use; none: all of them are done.
+        match state.running.iter_mut().rev().find(|s| s.index <= last) {
+            Some(submission) => submission.callbacks.push(callback),
+            None => state.ready.push(callback),
+        }
+    }
+
+    /// The number of the submission to come, which carries the writes of `Queue::write_buffer`
+    /// since the last one: a buffer written is in use until it is done.
+    pub fn next_submission(state: &State) -> u64 {
+        state.last + 1
     }
 
     /// False if `timeout` passed before.

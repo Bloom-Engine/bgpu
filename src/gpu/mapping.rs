@@ -9,8 +9,9 @@
 //!
 //! The browser's backend keeps only the state here: its mapped bytes are the browser's.
 //!
-//! `map_async` still waits for all the work submitted before it, not only the work that used the
-//! buffer (docs/rfc/0004-bgpu.md, section 6, item 1): correct, and slower than it could be.
+//! `map_async` waits for the last submission that used the buffer, when the buffer can only be
+//! mapped and copied (a readback buffer, an upload buffer): `life.rs`. Any other buffer that can
+//! be mapped still waits for all the work submitted before the call.
 
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;

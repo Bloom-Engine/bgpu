@@ -14,6 +14,16 @@
   nanoseconds, the time the GPU was busy in any of them, and how many passes were left out.
   `end_frame` and `take_reports` never wait and deliver a frame or more late; `wait_report`
   waits for this frame's. Each frame in flight has its own query set. No backend changes.
+- **`map_async` waits for the buffer's own last use.** A buffer that can be mapped and otherwise
+  only copied (`MAP_READ` or `MAP_WRITE` with `COPY_SRC`, `COPY_DST` or neither: a readback or
+  an upload buffer) is mapped once the last submission that named it is done, on Metal, Vulkan
+  and Direct3D 12. Before, it waited for every submission made before the call. A map after
+  `Queue::write_buffer` to the buffer waits for the next submission, which carries the write.
+  A buffer with any other usage beside the mapping waits for everything, as before.
+  **Behaviour change:** the callbacks of two maps may run in another order than the maps were
+  asked for, and a readback's callback may run while later submissions are still running.
+  `poll` with `Wait` and no submission still waits for everything. A backend of your own maps
+  as it did: nothing is asked of it.
 
 ## 0.1.0-alpha.4
 
