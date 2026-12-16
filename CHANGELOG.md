@@ -1,7 +1,13 @@
 # Changes
 
-## Not released yet: pass timings
+## Not released yet
 
+- **`Device::memory_report()`:** live GPU memory by kind (`gpu::memory::MemoryReport`), with
+  `not_counted()` naming the kinds the backend does not count. Metal counts every kind; Vulkan,
+  Direct3D 12 and the browser's WebGPU count none so far and say so. The counts are the
+  process's, as `gpu::memory::live` already was.
+  **A backend of your own must add the method** (the API list, `src/gpu/api.rs`, has it): one that
+  counts nothing returns `MemoryReport::default()`.
 - **`gpu::PassTimings`:** GPU time by pass, over timestamp queries, on every backend that has
   `Features::TIMESTAMP_QUERY`. A program labels its passes (`render_pass`, `compute_pass`),
   calls `resolve` once a frame, and reads `FrameReport`s: each pass's beginning and end in

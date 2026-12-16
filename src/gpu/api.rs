@@ -181,6 +181,9 @@ mod device {
     fn get_internal_counters(device: &Device) -> InternalCounters {
         device.get_internal_counters()
     }
+    fn memory_report(device: &Device) -> memory::MemoryReport {
+        device.memory_report()
+    }
     fn set_device_lost_callback(device: &Device) {
         device.set_device_lost_callback(|_: DeviceLostReason, _: String| {})
     }

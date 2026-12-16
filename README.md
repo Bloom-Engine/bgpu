@@ -211,6 +211,14 @@ later word holds. A change holds for what is made or checked afterwards.
 **Measurement.** A few switches change a backend only to compare it with itself. They are `BGPU_MEASURE_*`
 variables, read only with the `measure` feature, which is off by default (`src/gpu/measure.rs` lists them).
 
+## Memory
+
+`device.memory_report()` gives the live GPU memory of the process by kind (textures, vertex, index,
+uniform and other buffers, staging, the two kinds of acceleration structure), and
+`report.not_counted()` names the kinds the backend does not count, so that "no bytes" and "not
+counted" are different answers. Metal counts every kind. Vulkan, Direct3D 12 and the browser's
+WebGPU count none so far.
+
 ## Cooked shaders
 
 A backend cooks a shader (WGSL to SPIR-V, DXIL or a Metal library) when a pipeline asks for it. A pack made
@@ -252,6 +260,20 @@ the wait stops the CPU until the GPU is idle, so it changes what is measured.
 bgpu reads no `BLOOM_*` variable; what an option does not say is bgpu's default. The `BGPU_*` variables are read
 only by `Options::from_env` and `InstanceDescriptor::with_env`, for a program that asks for them, and the
 `BGPU_MEASURE_*` ones only with the `measure` feature.
+
+## What stays resident
+
+A program does nothing to keep its resources in GPU memory, and bgpu has no residency call.
+
+- Whatever a pass or a bind group names is resident while the GPU uses it: buffers, textures, the members of
+  binding arrays, and the meshes under a ray scene (`create_tlas`), which no pass names one by one.
+- On Metal the meshes of a ray scene are in a residency set where the system has them (macOS 15, iOS 18 and
+  later) and are named to each pass otherwise. `Options.lacking.residency_sets` switches the set off, to
+  compare.
+- bgpu never evicts a live resource, on any backend. Vulkan, Direct3D 12 and the browser's WebGPU have no code
+  that changes what is resident: memory stays as those APIs keep it by default (Direct3D 12's `Evict` and
+  `MakeResident` are not called). A program that runs short of GPU memory has to let go of resources itself;
+  `gpu::memory` says what is live, by kind, where the backend counts it.
 
 ## Conformance
 
