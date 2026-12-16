@@ -310,6 +310,25 @@ impl CommandEncoder {
                 super::unwritten::written(resolve.raw());
             }
         }
+        // WebGPU's rules of a depth slice, on the switch of the other checks. Before the pass
+        // begins: Metal does not let an encoder go that was not ended. A pass that breaks them
+        // begins all the same: where the checks are off, slice 0 is drawn into.
+        let full = self.shared().errors.full();
+        if full || crate::gpu::limit_check::on() {
+            let sliced =
+                |target: &crate::gpu::ColorTarget<'_>| target.view.sliced(target.depth_slice);
+            let all: Vec<_> = targets
+                .color
+                .iter()
+                .map(|c| c.as_ref().map(sliced))
+                .collect();
+            if let Some(why) = crate::gpu::targets::depth_slice_refused(targets.label, &all) {
+                if !full {
+                    panic!("{why}");
+                }
+                self.open.0.errors.recording(&mut self.invalid, why);
+            }
+        }
         self.blit = None;
         let mut color = [const { None }; MAX_COLOR_TARGETS];
         for target in targets.color.iter().flatten() {
@@ -332,6 +351,7 @@ impl CommandEncoder {
                 load: target.load,
                 store: target.store,
                 resolve: target.resolve_target.map(|view| view.raw()),
+                slice: crate::gpu::targets::depth_slice(target.view.sliced(target.depth_slice)),
             });
         }
         let format = targets
@@ -347,6 +367,7 @@ impl CommandEncoder {
             load: target.depth_ops().0,
             store: target.depth_ops().1,
             resolve: None,
+            slice: None,
         });
         let stencil = targets
             .depth
@@ -359,6 +380,7 @@ impl CommandEncoder {
                 load,
                 store,
                 resolve: None,
+                slice: None,
             }
         });
         let times = targets.timestamps.as_ref().and_then(|times| {

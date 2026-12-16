@@ -263,6 +263,18 @@ impl TextureView {
     }
 
     /// The part of its texture it shows (gpu/usage_check.rs); `drawn`: the one mip drawn to.
+    /// What the rules of a depth slice need of this view as a colour target with `slice`
+    /// (`gpu/targets.rs`). A view's depth is its first mip's.
+    pub(super) fn sliced(&self, slice: Option<u32>) -> crate::gpu::targets::Sliced {
+        let volume = self.0.textureType() == MTLTextureType::Type3D;
+        crate::gpu::targets::Sliced {
+            texture: Arc::as_ptr(&(self.1).1) as usize,
+            mip: self.2 .0.start,
+            depth: volume.then(|| self.0.depth() as u32),
+            slice,
+        }
+    }
+
     pub(super) fn part(&self, drawn: bool) -> crate::gpu::usage_check::Part {
         let (mips, layers) = self.2.clone();
         let mips = match drawn {

@@ -124,7 +124,7 @@ impl CommandEncoder {
 
     /// The record `render_pass_begin` of bloom_gpu.js reads.
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
-        let mut record = [0u32; 10 + 8 * MAX_COLOR_TARGETS];
+        let mut record = [0u32; 10 + 9 * MAX_COLOR_TARGETS];
         record[0] = targets.color.len() as u32;
         if let Some(depth) = &targets.depth {
             let format = depth.view.texture().format();
@@ -154,7 +154,7 @@ impl CommandEncoder {
                 record[6] = 2;
             }
         }
-        for (target, words) in targets.color.iter().zip(record[10..].chunks_exact_mut(8)) {
+        for (target, words) in targets.color.iter().zip(record[10..].chunks_exact_mut(9)) {
             let Some(target) = target else { continue };
             words[0] = target.view.handle();
             words[1] = target.resolve_target.map_or(0, |view| view.handle());
@@ -166,6 +166,8 @@ impl CommandEncoder {
                 words[6] = (color.b as f32).to_bits();
                 words[7] = (color.a as f32).to_bits();
             }
+            // 0: none. The browser holds WebGPU's rules of it.
+            words[8] = target.depth_slice.map_or(0, |slice| slice + 1);
         }
         if let Some(writes) = &targets.timestamps {
             pass_timestamps(

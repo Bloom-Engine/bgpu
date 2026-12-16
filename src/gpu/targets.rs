@@ -26,6 +26,13 @@ pub struct ColorTarget<'a> {
     /// A view of one sample a texel, same format and size, that the samples of a multisampled
     /// `view` are averaged into when the pass ends: WebGPU's `resolveTarget`.
     pub resolve_target: Option<&'a TextureView>,
+    /// The slice of a 3D `view` the pass draws into: WebGPU's `depthSlice`. A pass draws into
+    /// one slice of a 3D texture, never into all. By WebGPU's rules, which the checks hold
+    /// (`Diagnostics::checks`, debug builds, `Validation::Full`): only for a 3D view, required
+    /// for one, less than the texture's depth at the view's mip, and one slice of a mip once
+    /// a pass. With the checks off, a 3D view with no slice is drawn into at slice 0. In the
+    /// browser the browser holds the rules, always.
+    pub depth_slice: Option<u32>,
 }
 
 impl<'a> ColorTarget<'a> {
@@ -37,6 +44,16 @@ impl<'a> ColorTarget<'a> {
             load,
             store,
             resolve_target: None,
+            depth_slice: None,
+        }
+    }
+
+    /// Draws into slice `slice` of the 3D `view`: WebGPU's `depthSlice`.
+    #[inline(always)]
+    pub fn with_depth_slice(self, slice: u32) -> Self {
+        Self {
+            depth_slice: Some(slice),
+            ..self
         }
     }
 
@@ -165,6 +182,72 @@ impl DepthTarget<'_> {
     }
 }
 
+/// What the depth-slice rules need of one colour target. The backend says it, since only it
+/// knows its views.
+#[cfg_attr(any(bloom_webgpu, bloom_external), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sliced {
+    /// The texture: the same number for the same texture, another for another.
+    pub texture: usize,
+    /// The view's first mip, the one drawn into.
+    pub mip: u32,
+    /// Of a 3D view: the texture's depth at that mip. `None` for every other view.
+    pub depth: Option<u32>,
+    /// `ColorTarget::depth_slice`.
+    pub slice: Option<u32>,
+}
+
+/// Why a pass's colour targets break WebGPU's rules of `depthSlice`, if they do: a slice on a
+/// view that is not 3D, a 3D view without one, a slice past the depth at the view's mip, or one
+/// slice of one mip of a texture twice. The browser checks the same on the web.
+#[cfg_attr(any(bloom_webgpu, bloom_external), allow(dead_code))]
+pub(crate) fn depth_slice_refused(
+    label: Option<&str>,
+    targets: &[Option<Sliced>],
+) -> Option<String> {
+    let pass = label.unwrap_or("(unlabeled)");
+    for (index, target) in targets.iter().enumerate() {
+        let Some(target) = target else { continue };
+        let why = match (target.depth, target.slice) {
+            (None, None) => continue,
+            (None, Some(slice)) => {
+                format!("has depth slice {slice}, and its view is not of dimension 3D")
+            }
+            (Some(_), None) => "is a 3D view and names no depth slice".to_string(),
+            (Some(depth), Some(slice)) if slice >= depth => {
+                format!(
+                    "has depth slice {slice}, and the texture is {depth} deep at the view's mip"
+                )
+            }
+            (Some(_), Some(slice)) => {
+                let twice = targets[..index].iter().flatten();
+                let same = |other: &&Sliced| {
+                    (other.texture, other.mip, other.slice)
+                        == (target.texture, target.mip, Some(slice))
+                };
+                if twice.filter(same).count() == 0 {
+                    continue;
+                }
+                format!(
+                    "names depth slice {slice} of a mip that an earlier target of the pass names too"
+                )
+            }
+        };
+        return Some(format!(
+            "gpu: render pass `{pass}`: colour target {index} {why} (gpu/targets.rs, `depth_slice`)"
+        ));
+    }
+    None
+}
+
+/// The slice a backend draws into: none for a view that is not 3D, and for a 3D view the one
+/// asked for, or 0 without one or past the depth (what the checks refuse, where they are off).
+#[cfg_attr(any(bloom_webgpu, bloom_external), allow(dead_code))]
+pub(crate) fn depth_slice(target: Sliced) -> Option<u32> {
+    let depth = target.depth?;
+    Some(target.slice.filter(|slice| *slice < depth).unwrap_or(0))
+}
+
 /// The aspects (depth, stencil) a pipeline writes, by WebGPU's rule: what a pass that holds
 /// one read-only refuses (`writes_read_only`).
 #[cfg_attr(bloom_webgpu, allow(dead_code))]
@@ -211,4 +294,80 @@ pub(crate) fn uses_blend_constant(targets: &[Option<crate::gpu::ColorTargetState
                 .iter()
                 .any(|c| constant(c.src_factor) || constant(c.dst_factor))
         })
+}
+
+#[cfg(test)]
+mod depth_slice_tests {
+    use super::{depth_slice, depth_slice_refused, Sliced};
+
+    fn target(texture: usize, depth: Option<u32>, slice: Option<u32>) -> Option<Sliced> {
+        let mip = 0;
+        Some(Sliced {
+            texture,
+            mip,
+            depth,
+            slice,
+        })
+    }
+
+    #[test]
+    fn the_rules_of_a_depth_slice() {
+        let refused = |targets: &[Option<Sliced>]| depth_slice_refused(Some("p"), targets);
+        // A 2D view with none, a 3D view with one in range, two slices of one view, a gap.
+        assert_eq!(refused(&[target(1, None, None)]), None);
+        assert_eq!(refused(&[target(1, Some(4), Some(3))]), None);
+        let two = [
+            target(1, Some(4), Some(1)),
+            None,
+            target(1, Some(4), Some(2)),
+        ];
+        assert_eq!(refused(&two), None);
+        // The same slice of another mip of the texture.
+        let mips = [
+            target(1, Some(4), Some(1)),
+            target(1, Some(2), Some(1)).map(|t| Sliced { mip: 1, ..t }),
+        ];
+        assert_eq!(refused(&mips), None);
+        // The same slice of two textures.
+        let views = [target(1, Some(4), Some(1)), target(2, Some(4), Some(1))];
+        assert_eq!(refused(&views), None);
+
+        let why = refused(&[target(1, None, Some(0))]).expect("a slice on a 2D view");
+        assert!(why.contains("render pass `p`: colour target 0"), "{why}");
+        assert!(why.contains("not of dimension 3D"), "{why}");
+        let why = refused(&[None, target(1, Some(4), None)]).expect("a 3D view with no slice");
+        assert!(
+            why.contains("colour target 1 is a 3D view and names no depth slice"),
+            "{why}"
+        );
+        // Slice 2 is there at mip 0 of a texture 4 deep, and not at mip 1, which is 2 deep.
+        let why = refused(&[target(1, Some(2), Some(2))]).expect("a slice past the depth");
+        assert!(
+            why.contains("depth slice 2, and the texture is 2 deep"),
+            "{why}"
+        );
+        let twice = [target(1, Some(4), Some(1)), target(1, Some(4), Some(1))];
+        let why = refused(&twice).expect("one slice of one mip twice");
+        assert!(
+            why.contains("colour target 1 names depth slice 1 of a mip"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_slice_drawn_into() {
+        let of = |depth, slice| {
+            depth_slice(Sliced {
+                texture: 1,
+                mip: 0,
+                depth,
+                slice,
+            })
+        };
+        assert_eq!(of(None, None), None);
+        assert_eq!(of(None, Some(3)), None);
+        assert_eq!(of(Some(4), Some(3)), Some(3));
+        assert_eq!(of(Some(4), None), Some(0));
+        assert_eq!(of(Some(4), Some(4)), Some(0));
+    }
 }
