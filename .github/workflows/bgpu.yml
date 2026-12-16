@@ -52,34 +52,6 @@ jobs:
           python3 ci/check_workflow.py
           python3 ci/check_workflow.py --self-test
 
-  # Formatting and the strict clippy policy (correctness, suspicious, perf), on a Mac so that the
-  # Metal backend is the one clippy reads. They were Bloom-Engine/engine's fmt and clippy rows for bgpu.
-  lint:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      # (rustfmt sorts modules that stand together: in src/gpu/mod.rs a blank line before a comment
-      # keeps it with the module it explains)
-      - name: cargo fmt --check
-        run: cargo fmt --check
-      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
-      - name: clippy, the strict policy
-        if: always()
-        run: |
-          cargo clippy --release --locked --no-deps -- \
-            -A warnings \
-            -D clippy::correctness \
-            -D clippy::suspicious \
-            -D clippy::perf \
-            -A clippy::empty-line-after-doc-comments \
-            -A clippy::manual-memcpy \
-            -A clippy::not-unsafe-ptr-arg-deref \
-            -A clippy::cloned-ref-to-slice-refs
-
   # bgpu as an outside program gets it: everything builds with its own lock, the browser's backend
   # checks for wasm32, and the package ships the files a depending program reads from it (the
   # external-backend template and stubs, the browser's bloom_gpu.js).
@@ -109,17 +81,43 @@ jobs:
   # bgpu's whole test suite with each system's default backend, as `cargo test` gives it: without a
   # GPU the device tests say "skip:" and pass (the kit jobs below are where they must run). They
   # were Bloom-Engine/engine's shared-tests rows for bgpu.
+  #
+  # The macOS row also lints: formatting and the strict clippy policy (correctness, suspicious,
+  # perf), on a Mac so that the Metal backend is the one clippy reads. It was a job of its own;
+  # macOS runners are the queue's bottleneck and a waiting job costs its slot whatever its length
+  # (Bloom-Engine/engine issue 593). Each step runs even when an earlier one failed.
   tests:
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # (rustfmt sorts modules that stand together: in src/gpu/mod.rs a blank line before a comment
+      # keeps it with the module it explains)
+      - name: cargo fmt --check
+        if: ${{ matrix.os == 'macos-15' }}
+        run: cargo fmt --check
+      # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
+      - name: clippy, the strict policy
+        if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        run: |
+          cargo clippy --release --locked --no-deps -- \
+            -A warnings \
+            -D clippy::correctness \
+            -D clippy::suspicious \
+            -D clippy::perf \
+            -A clippy::empty-line-after-doc-comments \
+            -A clippy::manual-memcpy \
+            -A clippy::not-unsafe-ptr-arg-deref \
+            -A clippy::cloned-ref-to-slice-refs
       - name: cargo test --release --locked
+        if: ${{ !cancelled() }}
         run: cargo test --release --locked
 
   # Bloom's Vulkan on Mesa's lavapipe, validation layer on: the library's GPU tests, the Vulkan
