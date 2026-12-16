@@ -5,7 +5,7 @@ One set of native GPU backends behind a wgpu-shaped Rust API: **Metal**, **Vulka
 [Bloom engine](https://github.com/Bloom-Engine/engine), usable on its own.
 
 **Status: alpha.** The API is the engine's, and it changes with it until 0.1.0. The plan, including what bgpu
-still lacks for a WebGPU-API program, is [RFC 0004](../../docs/rfc/0004-bgpu.md).
+still lacks for a WebGPU-API program, is [RFC 0004](https://github.com/Bloom-Engine/engine/blob/main/docs/rfc/0004-bgpu.md).
 
 ## One backend per build, chosen at compile time
 
