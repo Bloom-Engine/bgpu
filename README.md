@@ -2,19 +2,31 @@
 
 One set of native GPU backends behind a wgpu-shaped Rust API: **Metal**, **Vulkan**, **Direct3D 12** and
 **WebGPU**, plus any backend plugged in through the external-backend seam. It is the GPU layer of the
-[Bloom engine](https://github.com/Bloom-Engine/engine), usable on its own.
+[Bloom engine](https://github.com/Bloom-Engine/engine), usable on its own. Home page: [bgpu.dev](https://bgpu.dev).
 
 **Status: alpha.** The API is the engine's, and it changes with it until 0.1.0. The plan, including what bgpu
 still lacks for a WebGPU-API program, is [RFC 0004](https://github.com/Bloom-Engine/engine/blob/main/docs/rfc/0004-bgpu.md).
 
 ## One backend per build, chosen at compile time
 
-| Target | Backend |
-|---|---|
-| macOS, iOS and iPadOS (devices, simulators, Mac Catalyst), tvOS and visionOS on 64-bit ARM | Metal |
-| Linux and Android, x86_64 and 64-bit ARM | Vulkan 1.1 or later |
-| Windows | Direct3D 12 |
-| wasm32 with the feature `web` | WebGPU (the browser's) |
+| Platform | Target | Backend | Status |
+|---|---|---|---|
+| macOS | 64-bit ARM | Metal | supported |
+| iOS and iPadOS | devices, simulators and Mac Catalyst, 64-bit ARM | Metal | supported |
+| Apple TV (tvOS) | 64-bit ARM | Metal | supported |
+| Apple Vision Pro (visionOS) | 64-bit ARM | Metal | supported |
+| Windows | x86_64 and 64-bit ARM | Direct3D 12 | supported |
+| Linux | x86_64 and 64-bit ARM | Vulkan 1.1 or later | supported |
+| Android | x86_64 and 64-bit ARM | Vulkan 1.1 or later | supported |
+| Web | wasm32 with the feature `web` | WebGPU (the browser's) | supported |
+| PlayStation | | a private backend, through the seam | in development |
+| Xbox | | a private backend, through the seam | in development |
+| Nintendo Switch | | a private backend, through the seam | in development |
+
+The console backends are not in this repository and cannot be: the platform holders' agreements do not
+allow it. They are private crates that plug in through the external-backend seam (the feature
+`external-backend`), which is resolved at compile time like every other backend. The seam is public, so a
+backend of your own plugs in the same way; see "Conformance" below.
 
 A feature names another backend where the target has it: `vulkan-backend` (Vulkan on Windows, or on a Mac
 over MoltenVK), `metal-native`, `d3d12-backend`, `webgpu-backend`. The types are the backend's own types:
