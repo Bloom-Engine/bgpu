@@ -43,6 +43,9 @@ impl CommandEncoder {
     pub fn finish(self) -> CommandBuffer {
         todo!()
     }
+    /// A colour target with a `depth_slice` draws into that slice of its 3D view alone: honour
+    /// it, or refuse the pass in words. Drawing into another slice in silence is the one wrong
+    /// answer.
     pub fn begin_render(&mut self, targets: &RenderTargets<'_>) -> RenderPass<'_> {
         todo!()
     }

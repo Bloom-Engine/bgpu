@@ -14,6 +14,20 @@
   nanoseconds, the time the GPU was busy in any of them, and how many passes were left out.
   `end_frame` and `take_reports` never wait and deliver a frame or more late; `wait_report`
   waits for this frame's. Each frame in flight has its own query set. No backend changes.
+- **`ColorTarget::depth_slice`:** a pass draws into one slice of a 3D texture
+  (`.with_depth_slice(n)`, WebGPU's `depthSlice`), on all four backends. Two targets of a pass
+  may be two slices of one texture. WebGPU's rules are held where the checks are on
+  (`Diagnostics::checks`, debug builds, `Validation::Full`): a slice only on a 3D view, less than
+  the texture's depth at the view's mip, and a slice of a mip once a pass. In the browser the
+  browser holds them.
+  **Behaviour change:** with the checks on, a colour target that is a 3D view and names no slice
+  is refused, as WebGPU refuses it. With the checks off it is drawn into at slice 0, on every
+  backend; before, what happened was the backend's own (Vulkan takes no 3D view in a pass at all).
+  Vulkan makes a 2D view of each slice drawn into and Direct3D 12 a render target view of it, at
+  the slice's first pass, kept until the texture view is dropped.
+  **A backend of your own** on one of bgpu's as its base gets this from the base. One written
+  from scratch reads `depth_slice` in `begin_render` and draws into that slice, or refuses the
+  pass in words: `ColorTarget` is shared, so nothing fails to compile if it does not.
 
 ## 0.1.0-alpha.4
 

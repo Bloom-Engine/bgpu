@@ -55,6 +55,14 @@ pub struct RawView {
     /// heap of views and its copy in the shader-visible heap, for a clear to a value a float
     /// cannot carry (`exact_clear`).
     pub clear: Option<(Slot, Views)>,
+    /// Of a 3D view: the texture's depth at the view's first mip. `None` for every other view.
+    pub depth: Option<u32>,
+    /// Of a 3D view to draw to: what it shows, and for each slice a pass has drawn into, the
+    /// slice's own view to draw to and, where `clear` is there, its own views for that clear
+    /// (`rtv` and `clear` are of every slice at once, and a pass draws into one). Made at the
+    /// slice's first pass (`TextureView::slice`), and given back with this view: as many as the
+    /// slices drawn into, at most the texture's depth.
+    slices: Option<(Part, Mutex<Vec<Slice>>)>,
     pub mips: Range<u32>,
     /// Of a 3D texture: 0..1.
     pub layers: Range<u32>,
@@ -65,9 +73,27 @@ pub struct RawView {
     _swap: Option<Arc<Swap>>,
 }
 
+/// One slice of a 3D view, to draw into.
+#[derive(Clone, Copy, Debug)]
+pub struct Slice {
+    slice: u32,
+    pub rtv: Slot,
+    /// As `RawView::clear`, of this slice alone.
+    pub clear: Option<(Slot, Views)>,
+}
+
 impl Drop for RawView {
     fn drop(&mut self) {
         let core = &self.core;
+        if let Some((_, slices)) = &self.slices {
+            for made in lock(slices).drain(..) {
+                core.rtv.give_back(made.rtv);
+                if let Some((slot, range)) = made.clear {
+                    core.views.give_back(slot);
+                    core.gpu_heap.give_back(range);
+                }
+            }
+        }
         for (slot, heap) in [
             (self.srv, &core.views),
             (self.uav, &core.views),
@@ -421,19 +447,8 @@ impl Texture {
             && info.usage.contains(TextureUsages::RENDER_ATTACHMENT)
             && wide_integer(info.format).is_some()
             && wide_integer(format).is_some();
-        let clear = exact.then(|| {
-            let slot = part.uav(core, resource);
-            let range = core.gpu_heap.take(1);
-            unsafe {
-                core.raw.CopyDescriptorsSimple(
-                    1,
-                    core.gpu_heap.cpu(range.start),
-                    slot.handle,
-                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                )
-            };
-            (slot, range)
-        });
+        let clear = exact.then(|| part.clear(core, resource, None));
+        let volume = dimension == TextureViewDimension::D3;
         let size = self.mip_size(desc.base_mip_level);
         core.count(|c| &c.texture_views, 1);
         let view = RawView {
@@ -444,6 +459,8 @@ impl Texture {
             read_only: dsv.is_some().then(|| (part.clone(), Default::default())),
             dsv,
             clear,
+            depth: volume.then_some(size.depth_or_array_layers),
+            slices: (volume && rtv.is_some()).then(|| (part.clone(), Mutex::new(Vec::new()))),
             mips: part.mips.clone(),
             layers: match info.dimension {
                 TextureDimension::D3 => 0..1,
@@ -589,7 +606,29 @@ impl Part {
         slot
     }
 
+    /// The views for a clear to integers a float cannot carry (`RawView::clear`): one for
+    /// unordered access in the heap of views, and its copy in the shader-visible heap. Of
+    /// `slice` alone of a 3D view, or of all the view shows.
+    fn clear(&self, core: &Core, resource: &ID3D12Resource, slice: Option<u32>) -> (Slot, Views) {
+        let slot = self.uav_of(core, resource, slice);
+        let range = core.gpu_heap.take(1);
+        unsafe {
+            core.raw.CopyDescriptorsSimple(
+                1,
+                core.gpu_heap.cpu(range.start),
+                slot.handle,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            )
+        };
+        (slot, range)
+    }
+
     fn uav(&self, core: &Core, resource: &ID3D12Resource) -> Slot {
+        self.uav_of(core, resource, None)
+    }
+
+    /// `slice`: of a 3D view, that slice alone; all of them without.
+    fn uav_of(&self, core: &Core, resource: &ID3D12Resource, slice: Option<u32>) -> Slot {
         let (_, layers) = self.count();
         let (mip, first) = (self.mips.start, self.layers.start);
         let mut desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -622,8 +661,8 @@ impl Part {
                 desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
                 desc.Anonymous.Texture3D = D3D12_TEX3D_UAV {
                     MipSlice: mip,
-                    FirstWSlice: 0,
-                    WSize: u32::MAX,
+                    FirstWSlice: slice.unwrap_or(0),
+                    WSize: slice.map_or(u32::MAX, |_| 1),
                 };
             }
         }
@@ -636,6 +675,11 @@ impl Part {
     }
 
     fn rtv(&self, core: &Core, resource: &ID3D12Resource) -> Slot {
+        self.rtv_of(core, resource, None)
+    }
+
+    /// `slice`: of a 3D view, that slice alone; all of them without.
+    fn rtv_of(&self, core: &Core, resource: &ID3D12Resource, slice: Option<u32>) -> Slot {
         let (_, layers) = self.count();
         let (mip, first) = (self.mips.start, self.layers.start);
         let mut desc = D3D12_RENDER_TARGET_VIEW_DESC {
@@ -662,8 +706,8 @@ impl Part {
                 desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
                 desc.Anonymous.Texture3D = D3D12_TEX3D_RTV {
                     MipSlice: mip,
-                    FirstWSlice: 0,
-                    WSize: u32::MAX,
+                    FirstWSlice: slice.unwrap_or(0),
+                    WSize: slice.map_or(u32::MAX, |_| 1),
                 };
             }
             (_, true) => {
@@ -749,6 +793,30 @@ impl TextureView {
 
     pub(super) fn state(&self) -> &Arc<ImageState> {
         &self.1.raw().state
+    }
+
+    /// The views of slice `slice` of this 3D view, for a pass to draw into it alone: made at the
+    /// slice's first pass and kept until the view goes. `None` for a view that is not 3D or
+    /// cannot be drawn to.
+    pub(super) fn slice(&self, slice: u32) -> Option<Slice> {
+        let view = &*self.0;
+        let (part, slices) = view.slices.as_ref()?;
+        let mut slices = lock(slices);
+        if let Some(made) = slices.iter().find(|made| made.slice == slice) {
+            return Some(*made);
+        }
+        let core = &view.core;
+        let resource = self.1.resource();
+        let made = Slice {
+            slice,
+            rtv: part.rtv_of(core, resource, Some(slice)),
+            clear: view
+                .clear
+                .is_some()
+                .then(|| part.clear(core, resource, Some(slice))),
+        };
+        slices.push(made);
+        Some(made)
     }
 
     /// The view to test against with the depth, the stencil or both read-only (WebGPU's

@@ -18,6 +18,8 @@ pub struct Target<'a, V> {
     pub store: StoreOp,
     /// Where the samples are resolved to when the pass ends.
     pub resolve: Option<&'a Texture>,
+    /// Of a 3D colour target: the slice drawn into (Metal's `depthPlane`).
+    pub slice: Option<u32>,
 }
 
 /// Where a pass writes when it began and when it ended.
@@ -94,6 +96,9 @@ impl RenderPass {
                 let Some(target) = target else { continue };
                 let to = unsafe { out.colorAttachments().objectAtIndexedSubscript(index) };
                 to.setTexture(Some(target.texture));
+                if let Some(slice) = target.slice {
+                    to.setDepthPlane(slice as usize);
+                }
                 to.setLoadAction(load(&target.load));
                 match target.resolve {
                     None => to.setStoreAction(store(target.store)),
