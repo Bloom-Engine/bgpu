@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""bgpu's workflow, held to its rules (they were Bloom-Engine/engine's tools/check-ci-contract.js
+until bgpu got its own repository): every step runs in bash, none is advisory, each of the four
+devices is one `ci/kit.sh <target>` job whose logs are uploaded, Windows' lavapipe and the Vulkan
+SDK are pinned by version and checksum, and the kit says when it proved nothing and what Metal
+device it found.
+
+    python3 ci/check_workflow.py      exit 0 when every rule holds, 1 with a FAIL line per rule broken
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGETS = ["lavapipe-linux", "lavapipe-windows", "warp", "metal"]
+PINS = ["MESA_VERSION", "MESA_SHA256", "VULKAN_SDK_VERSION", "VULKAN_SDK_SHA256"]
+KIT_SAYS = ["KIT PROVED NOTHING", "MTLCreateSystemDefaultDevice", "no Metal device on a macOS CI runner"]
+
+
+def problems(workflow, kit):
+    found = []
+    if not re.search(r"^defaults:\n  run:\n    shell: bash\n", workflow, re.M):
+        found.append("bgpu.yml must default every step to bash (defaults: run: shell: bash)")
+    if re.search(r"continue-on-error\s*:\s*true", workflow):
+        found.append("bgpu.yml contains an advisory step")
+    for target in TARGETS:
+        if not re.search(rf"^  {re.escape(target)}:$", workflow, re.M):
+            found.append(f"bgpu.yml has no {target} job")
+        if f"        run: ci/kit.sh {target}\n" not in workflow:
+            found.append(f"bgpu.yml does not run: ci/kit.sh {target}")
+        if f"            target/kit/{target}\n" not in workflow:
+            found.append(f"bgpu.yml does not upload target/kit/{target}")
+    for pin in PINS:
+        value = re.search(rf"^ +{pin}: *(\S.*)$", workflow, re.M)
+        if not value or not value.group(1).strip().strip("\"'"):
+            found.append(f"bgpu.yml does not pin {pin}")
+    for text in KIT_SAYS:
+        if text not in kit:
+            found.append(f"ci/kit.sh omits: {text}")
+    return found
+
+
+def main():
+    workflow = (ROOT / ".github/workflows/bgpu.yml").read_text(encoding="utf-8")
+    kit = (ROOT / "ci/kit.sh").read_text(encoding="utf-8")
+    if "--self-test" in sys.argv[1:]:
+        # The rules must see a broken workflow: one job's kit call taken out, one step made advisory.
+        broken = workflow.replace("        run: ci/kit.sh warp\n", "        run: true\n") + "\n# continue-on-error: true\n"
+        found = problems(broken, kit)
+        wanted = ["bgpu.yml does not run: ci/kit.sh warp", "bgpu.yml contains an advisory step"]
+        missed = [w for w in wanted if w not in found]
+        for m in missed:
+            print(f"FAIL  self-test: not reported: {m}")
+        print(f"check_workflow self-test: {len(wanted) - len(missed)} of {len(wanted)} reported")
+        return 1 if missed else 0
+    found = problems(workflow, kit)
+    for line in found:
+        print(f"FAIL  {line}")
+    print(f"check_workflow: {len(found)} problem(s)")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
