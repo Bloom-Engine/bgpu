@@ -158,6 +158,7 @@ mod copy_check;
 #[cfg_attr(bloom_external, allow(dead_code))]
 mod feature_check;
 pub use owned::{OwnedComputePass, OwnedRenderPass};
+mod pass_timings;
 mod targets;
 mod totals;
 mod types;
@@ -258,6 +259,7 @@ pub use external::native::*;
 pub use frame_buffer::FrameBuffer;
 #[cfg(bloom_metal)]
 pub use metal::native::*;
+pub use pass_timings::{union_ns, FrameReport, PassTime, PassTimings};
 pub use targets::*;
 pub use totals::{build_totals, pass_totals, totals, uploaded_bytes, BuildTotals};
 pub use types::*;

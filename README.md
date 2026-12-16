@@ -228,6 +228,25 @@ offline saves that at run time:
 
 Both hold for the whole process, as the options do.
 
+## GPU time by pass
+
+`gpu::PassTimings` times the passes a program labels, on any backend with
+`Features::TIMESTAMP_QUERY` (ask for the feature when the device is made):
+
+```rust
+let mut timings = gpu::PassTimings::new(&device, &queue, 32); // None without the feature
+// each frame, with `timings` as `Some(timings)`:
+//   RenderTargets { timestamps: timings.render_pass("sky"), .. }
+//   timings.resolve(&mut encoder);   after the last timed pass, before the submit
+//   timings.end_frame(&device);      after the submit; never waits
+//   timings.take_reports()           frames a frame or more old
+```
+
+A `FrameReport` holds each pass's beginning and end in nanoseconds from the frame's first pass,
+`busy_ns()` (the passes' spans together, an overlap counted once), and counts of passes dropped
+for want of room and skipped for want of an end. `wait_report` waits for the frame's own report;
+the wait stops the CPU until the GPU is idle, so it changes what is measured.
+
 ## Environment variables
 
 bgpu reads no `BLOOM_*` variable; what an option does not say is bgpu's default. The `BGPU_*` variables are read
