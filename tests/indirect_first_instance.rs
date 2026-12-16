@@ -6,7 +6,10 @@
 //! lands on pixel 0. Plain and indexed draws, one draw at a time and many at once, and many
 //! with their count from the GPU where the adapter has that.
 //!
-//! Runs on a non-CPU GPU adapter and skips without one, like the golden suite.
+//! Runs on whatever adapter the build's backend finds, a software one included (lavapipe, WARP):
+//! it used to refuse CPU adapters, so CI never ran it but on Metal. It skips, and says which,
+//! without an adapter or without `INDIRECT_FIRST_INSTANCE`; its last line says whether the draws
+//! with a count from the GPU ran.
 
 use bgpu::gpu;
 use bgpu::gpu::util::DeviceExt;
@@ -38,16 +41,16 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
         ..gpu::InstanceDescriptor::new_without_display_handle_from_env()
     });
     let adapter =
-        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
-            .ok()?;
-    if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()));
+    let Ok(adapter) = adapter else {
+        eprintln!("skip: indirect first instance: no adapter");
         return None;
-    }
+    };
     if !adapter
         .features()
         .contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
     {
-        eprintln!("skip: no INDIRECT_FIRST_INSTANCE");
+        eprintln!("skip: indirect first instance: the adapter has no INDIRECT_FIRST_INSTANCE");
         return None;
     }
     let mut counted = adapter.features() & gpu::Features::MULTI_DRAW_INDIRECT_COUNT;
@@ -59,12 +62,12 @@ fn device() -> Option<(gpu::Device, gpu::Queue)> {
         eprintln!("skip of the counted draws: wgpu's DX12 drops their first instance (#269)");
         counted = gpu::Features::empty();
     }
-    pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+    let device = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features: gpu::Features::INDIRECT_FIRST_INSTANCE | counted,
         required_limits: adapter.limits(),
         ..Default::default()
-    }))
-    .ok()
+    }));
+    Some(device.expect("a device with the features its adapter offers"))
 }
 
 /// What the eight pixels hold after the draws `draw` records: the instance index plus one,
@@ -206,10 +209,13 @@ fn expected() -> Vec<u32> {
 
 #[test]
 fn first_instance_reaches_the_shader_in_indirect_draws() {
+    // `device` has said why.
     let Some((device, queue)) = device() else {
-        eprintln!("skip: no GPU adapter");
         return;
     };
+    let counts = device
+        .features()
+        .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT);
     let stride = |indexed: bool| if indexed { 20 } else { 16 };
     for indexed in [false, true] {
         let many = render(&device, &queue, indexed, |pass, arguments| match indexed {
@@ -227,11 +233,7 @@ fn first_instance_reaches_the_shader_in_indirect_draws() {
             }
         });
         assert_eq!(one_by_one, expected(), "one at a time, indexed {indexed}");
-        if !device
-            .features()
-            .contains(gpu::Features::MULTI_DRAW_INDIRECT_COUNT)
-        {
-            eprintln!("skip: no MULTI_DRAW_INDIRECT_COUNT");
+        if !counts {
             continue;
         }
         // The GPU says 5 of at most 8: draws 5 to 7 are not drawn.
@@ -248,6 +250,14 @@ fn first_instance_reaches_the_shader_in_indirect_draws() {
             counted,
             [1, 2, 3, 4, 5, 0, 0, 0],
             "counted, indexed {indexed}"
+        );
+    }
+    // One line for the kit, and it says what did not run: a green must not hide that.
+    if counts {
+        eprintln!("indirect first instance: ok (plain and indexed; one at a time, many, counted)");
+    } else {
+        eprintln!(
+            "indirect first instance: ok (plain and indexed; one at a time, many; counted draws not run: no MULTI_DRAW_INDIRECT_COUNT)"
         );
     }
 }

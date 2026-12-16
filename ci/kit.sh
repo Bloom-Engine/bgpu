@@ -31,6 +31,8 @@ case "$target" in
     ;;
 esac
 mkdir -p "$out"
+# Logs of an earlier run (a cached target folder keeps them) are not this run's.
+rm -f "$out"/*.log
 cd "$here" || exit 2
 : > "$out/results.txt"
 
@@ -217,6 +219,9 @@ pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. )?golden: ([0-9]+) pictures$/\2/p' "$
 judged="$(grep -cE "${after_test}golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
 [ "$judged" = "$pictures" ] || nothing "$judged of $pictures golden pictures were judged"
 need api.log "^device negotiation: a limit too far: refused$" "device negotiation did not run"
+# On every target: a skip of this test is no pass. An adapter that cannot run it is to be named
+# here as expected, with why, not passed over.
+need api.log "^indirect first instance: ok \(" "the indirect draws' first instance was not checked"
 if [ "$rays_required" = 1 ]; then
   need api.log "^device negotiation: ray queries" "ray queries were not negotiated"
   need api.log "^refit ordering, residency sets" "the refit ordering did not run"
@@ -245,7 +250,7 @@ if [ "$target" = metal ]; then
 fi
 
 {
-  grep -hE "^adapter:|^golden: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
+  grep -hE "^adapter:|^golden: |^indirect first instance: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
     "$out"/api.log | sort -u
   # -o: with --nocapture a library test's skip line can follow "test <name> ... " on its line.
   grep -ohE "skip: .*" "$out"/library.log | sort -u
