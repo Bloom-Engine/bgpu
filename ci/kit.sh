@@ -43,9 +43,26 @@ failed() {
   say "FAILED: $*"
   exit 1
 }
+# With --nocapture and tests in parallel, a test's own line can land behind the harness's
+# unfinished line of another test: "test <name> ... validation features: ok", and that test's
+# "ok" alone on the next line. A line asked for at a line's start is met there too.
+after_test='(^|^test [^ ]+ \.\.\. )'
 # need <log> <pattern> <what>: the log has a line matching the pattern, or the row proved nothing.
 need() {
-  grep -qE "$2" "$out/$1" || nothing "$3 (no line '$2' in $1)"
+  local pattern="$2"
+  case "$pattern" in
+    '^'*) pattern="$after_test${pattern#^}" ;;
+  esac
+  grep -qE "$pattern" "$out/$1" || nothing "$3 (no line '$2' in $1)"
+}
+# passed <log> <test>: the harness says ok for the test, on the test's line or, when another
+# test's line came between, alone on a later line before the next test's.
+passed() {
+  awk -v t="test $2 ... " '
+    index($0, t) == 1 { if (substr($0, length(t) + 1) == "ok") found = 1; else pend = 1; next }
+    pend && $0 == "ok" { found = 1; pend = 0 }
+    pend && /^test / { pend = 0 }
+    END { exit !found }' "$out/$1" || nothing "the test $2 did not run and pass (no ok for it in $1)"
 }
 # quiet <log>: on Vulkan, the validation layer was on and said nothing.
 quiet() {
@@ -172,7 +189,7 @@ case "$target" in
   lavapipe-*)
     for name in pass::tests::a_cached_pass_clears_its_targets \
       pipeline::tests::a_pipeline_draws_with_a_bind_group_into_a_cached_pass; do
-      need library.log "^test gpu::vulkan::$name \.\.\. ok" "the rig test $name did not run and pass"
+      passed library.log "gpu::vulkan::$name"
     done
     ;;
 esac
@@ -195,9 +212,9 @@ esac
 row api.log "bgpu's API tests on $target" \
   cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
   --test ray_query_trace --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
-pictures="$(sed -nE 's/^golden: ([0-9]+) pictures$/\1/p' "$out/api.log" | head -1)"
+pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. )?golden: ([0-9]+) pictures$/\2/p' "$out/api.log" | head -1)"
 [ -n "$pictures" ] || nothing "the golden pictures did not run"
-judged="$(grep -cE "^golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
+judged="$(grep -cE "${after_test}golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
 [ "$judged" = "$pictures" ] || nothing "$judged of $pictures golden pictures were judged"
 need api.log "^device negotiation: a limit too far: refused$" "device negotiation did not run"
 if [ "$rays_required" = 1 ]; then
