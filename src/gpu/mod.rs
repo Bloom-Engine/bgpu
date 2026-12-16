@@ -44,10 +44,7 @@ compile_error!(
 );
 #[cfg(all(
     feature = "external-backend",
-    any(
-        feature = "metal-native",
-        feature = "webgpu-backend"
-    )
+    any(feature = "metal-native", feature = "webgpu-backend")
 ))]
 compile_error!("external-backend has no base, or one: d3d12-backend or vulkan-backend");
 #[cfg(all(
@@ -61,14 +58,20 @@ compile_error!("external-backend has one base: d3d12-backend or vulkan-backend")
 mod blend_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
+#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
+mod destroy_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod device_destroy_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod error_scope_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod format_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod layout_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod mapping_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod occlusion_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod error_scope_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod layout_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod owned_pass_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -77,17 +80,14 @@ mod read_only_depth_tests;
 mod resolve_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stencil_tests;
+
 // Not through an external backend: `gpu::Validation` is the backend's own there.
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
 mod validation_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod format_tests;
-#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
-mod destroy_tests;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod device_destroy_tests;
+
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod cooked;
+
 // Packs of cooked shaders made offline: the API over `cooked` (RFC 0004, section 4).
 pub mod cook;
 #[cfg(any(
@@ -98,9 +98,11 @@ pub mod cook;
 mod d3d12;
 mod descriptors;
 mod frame_buffer;
+
 // The instance of every backend, with the options set first.
 mod instance;
 pub use instance::Instance;
+
 // Layouts checked against the limits the device was opened with, by Bloom's own backends.
 #[cfg_attr(
     not(any(bloom_metal, bloom_vulkan, feature = "d3d12-backend")),
@@ -108,33 +110,40 @@ pub use instance::Instance;
 )]
 mod limit_check;
 mod measure;
+
 // A buffer's mapping state, and mapping when made, on the native backends.
 #[cfg_attr(not(any(bloom_metal, bloom_vulkan, bloom_d3d12)), allow(dead_code))]
 mod mapping;
+
 // Which occlusion queries have been written, on Vulkan and Direct3D 12.
 #[cfg(any(bloom_vulkan, bloom_d3d12))]
 mod queries;
+
 // A device's error scopes, its handler and its loss, on the native backends; on the web, its loss.
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
 #[cfg_attr(bloom_webgpu, allow(dead_code))]
 mod device_errors;
+
 // An external backend has its own.
-#[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
-pub use device_errors::{CarriedErrorScopes, ErrorScope};
 #[cfg(all(
     any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu),
     not(bloom_external)
 ))]
 pub use device_errors::Validation;
+#[cfg(all(any(bloom_metal, bloom_vulkan, bloom_d3d12), not(bloom_external)))]
+pub use device_errors::{CarriedErrorScopes, ErrorScope};
+
 /// Live GPU memory by kind (Bloom's Metal counts it).
 pub mod memory;
 #[cfg(bloom_metal)]
 mod metal;
 mod owned;
+
 // Destroyed buffers and textures, where the device has errors (`device_errors`).
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12, bloom_webgpu))]
 #[cfg_attr(any(bloom_webgpu, bloom_d3d12, bloom_external), allow(dead_code))]
 mod life;
+
 // WebGPU's rule for the aspect of a copy between a texture and a buffer, on every native backend.
 // Used by Metal, Vulkan and Direct3D 12 (compiled as a base too, with `d3d12-backend`).
 #[cfg(any(bloom_native, feature = "d3d12-backend"))]
@@ -143,6 +152,7 @@ mod life;
     allow(dead_code)
 )]
 mod copy_check;
+
 // WebGPU's feature checks at creation, with `Validation::Full`.
 #[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12))]
 #[cfg_attr(bloom_external, allow(dead_code))]
@@ -163,11 +173,13 @@ mod vulkan;
 mod webgpu;
 pub use descriptors::*;
 pub use mapping::BufferMapState;
+
 // A backend whose source is outside this repository (feature `external-backend`): build.rs writes
 // `#[path = "<folder>/mod.rs"] mod external;` here, and its `native` is the build's backend. A base
 // it has (d3d12-backend or vulkan-backend) is compiled above, but not exported. docs/gpu-interface.md.
 #[cfg(bloom_external)]
 include!(concat!(env!("OUT_DIR"), "/external_backend.rs"));
+
 // bgpu's API, what every backend provides: compiled in every build, never called. The engine
 // keeps its own subset, of what its renderer calls (native/shared/src/gpu_interface.rs).
 mod api;
