@@ -62,19 +62,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # src/gpu/mod.rs is not held to rustfmt: it would sort the module list and take each
-      # comment away from the module it explains. Every other file is.
-      - name: cargo fmt --check (all but src/gpu/mod.rs)
-        run: |
-          cargo fmt --check > "$RUNNER_TEMP/fmt.txt" 2>&1 || true
-          grep -E "^(Diff in|error|warning)" "$RUNNER_TEMP/fmt.txt" | grep -vE "^Diff in .*/src/gpu/mod\.rs:[0-9]+:$" > "$RUNNER_TEMP/fmt-bad.txt" || true
-          if [ -s "$RUNNER_TEMP/fmt-bad.txt" ]; then
-            cat "$RUNNER_TEMP/fmt.txt"
-            echo "rustfmt would change a file other than src/gpu/mod.rs (or could not run):"
-            cat "$RUNNER_TEMP/fmt-bad.txt"
-            exit 1
-          fi
-          echo "formatted: every file but src/gpu/mod.rs ($(grep -c "^Diff in" "$RUNNER_TEMP/fmt.txt" || true) places there)"
+      # (rustfmt sorts modules that stand together: in src/gpu/mod.rs a blank line before a comment
+      # keeps it with the module it explains)
+      - name: cargo fmt --check
+        run: cargo fmt --check
       # Runs even when fmt fails, so a formatting debt cannot keep clippy from running.
       - name: clippy, the strict policy
         if: always()
