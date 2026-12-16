@@ -28,6 +28,10 @@
   **A backend of your own** on one of bgpu's as its base gets this from the base. One written
   from scratch reads `depth_slice` in `begin_render` and draws into that slice, or refuses the
   pass in words: `ColorTarget` is shared, so nothing fails to compile if it does not.
+- **Metal: `destroy` under Metal's debug layer.** With `Validation::Full` and `MTL_DEBUG_LAYER=1`
+  (Xcode's API validation), destroying a buffer or texture that a refused or dropped command
+  buffer had named stopped the program. Under that layer its memory now goes with its last handle
+  and is not emptied early.
 - **`map_async` waits for the buffer's own last use.** A buffer that can be mapped and otherwise
   only copied (`MAP_READ` or `MAP_WRITE` with `COPY_SRC`, `COPY_DST` or neither: a readback or
   an upload buffer) is mapped once the last submission that named it is done, on Metal, Vulkan
