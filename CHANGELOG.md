@@ -8,6 +8,12 @@
   process's, as `gpu::memory::live` already was.
   **A backend of your own must add the method** (the API list, `src/gpu/api.rs`, has it): one that
   counts nothing returns `MemoryReport::default()`.
+- **`gpu::PassTimings`:** GPU time by pass, over timestamp queries, on every backend that has
+  `Features::TIMESTAMP_QUERY`. A program labels its passes (`render_pass`, `compute_pass`),
+  calls `resolve` once a frame, and reads `FrameReport`s: each pass's beginning and end in
+  nanoseconds, the time the GPU was busy in any of them, and how many passes were left out.
+  `end_frame` and `take_reports` never wait and deliver a frame or more late; `wait_report`
+  waits for this frame's. Each frame in flight has its own query set. No backend changes.
 
 ## 0.1.0-alpha.4
 
