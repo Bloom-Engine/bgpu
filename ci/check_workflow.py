@@ -3,7 +3,8 @@
 until bgpu got its own repository): every step runs in bash, none is advisory, each of the four
 devices is one `ci/kit.sh <target>` job whose logs are uploaded, Windows' lavapipe and the Vulkan
 SDK are pinned by version and checksum, and the kit says when it proved nothing and what Metal
-device it found; and a closed pull request's run is cancelled (pr-closed.yml joins its group).
+device it found; the macOS row of the tests lints, and no job but the Metal kit runs on macOS
+alone; and a closed pull request's run is cancelled (pr-closed.yml joins its group).
 
     python3 ci/check_workflow.py      exit 0 when every rule holds, 1 with a FAIL line per rule broken
 """
@@ -25,8 +26,23 @@ CLOSED = [
 ]
 
 
+# macOS runners are the bottleneck (Bloom-Engine/engine issue 593): two macOS jobs a run, the
+# tests' macOS row, which also lints, and the Metal kit.
+LINT = [
+    "        if: ${{ matrix.os == 'macos-15' }}\n        run: cargo fmt --check\n",
+    "        if: ${{ !cancelled() && matrix.os == 'macos-15' }}\n        run: |\n          cargo clippy --release --locked --no-deps -- \\\n",
+    "        if: ${{ !cancelled() }}\n        run: cargo test --release --locked\n",
+]
+
+
 def problems(workflow, kit, closed):
     found = []
+    on_mac = re.findall(r"^  ([a-z0-9-]+):\n(?:    .*\n|\n)*?    runs-on: macos-", workflow, re.M)
+    if on_mac != ["metal"]:
+        found.append(f"bgpu.yml: metal must be the only job on macOS alone, found: {' '.join(on_mac) or 'none'}")
+    for text in LINT:
+        if text not in workflow:
+            found.append(f"bgpu.yml: the tests job must keep: {' '.join(text.split())}")
     if GROUP not in workflow:
         found.append(f"bgpu.yml must keep the group pr-closed.yml cancels: {GROUP.strip()}")
     for text in CLOSED:
@@ -60,11 +76,13 @@ def main():
     if "--self-test" in sys.argv[1:]:
         # The rules must see a broken workflow: one job's kit call taken out, one step made advisory.
         broken = workflow.replace("        run: ci/kit.sh warp\n", "        run: true\n") + "\n# continue-on-error: true\n"
+        broken = broken.replace("        run: cargo fmt --check\n", "        run: true\n")
         found = problems(broken, kit, closed.replace("cancel-in-progress: true", "cancel-in-progress: false"))
         wanted = [
             "bgpu.yml does not run: ci/kit.sh warp",
             "bgpu.yml contains an advisory step",
             "pr-closed.yml must keep: " + " ".join(CLOSED[1].split()),
+            "bgpu.yml: the tests job must keep: " + " ".join(LINT[0].split()),
         ]
         missed = [w for w in wanted if w not in found]
         for m in missed:
