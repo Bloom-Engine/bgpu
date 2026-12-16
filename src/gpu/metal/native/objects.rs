@@ -172,8 +172,12 @@ pub struct BufferSlice<'a> {
 }
 
 impl<'a> BufferSlice<'a> {
-    /// Calls back in the first poll after all that is submitted now is done (`mapping.rs`). The
-    /// buffer's state is `Pending` until then, and `Mapped` after.
+    /// Calls back in the first poll after the buffer is free (`mapping.rs`). For a buffer whose
+    /// usage is mapping and copying alone (`MAP_READ` or `MAP_WRITE`, with `COPY_SRC`, `COPY_DST`
+    /// or neither: a readback or an upload buffer) that is when the last submission that named
+    /// it is done, or the one that carries a `Queue::write_buffer` to it. For a buffer with any
+    /// other usage beside the mapping it is when all that is submitted now is done. The buffer's
+    /// state is `Pending` until then, and `Mapped` after.
     pub fn map_async(
         &self,
         _mode: MapMode,

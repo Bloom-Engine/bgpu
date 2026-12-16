@@ -103,15 +103,16 @@ differences:
   browser's `GPUDevice.destroy()`.
 - **Mapping.** `mapped_at_creation` works on any buffer, `get_mapped_range_mut` writes a `MAP_WRITE`
   buffer after `map_async`, and `Buffer::map_state()` gives WebGPU's `Unmapped`, `Pending` or `Mapped`.
-  `map_async` calls back once all the work submitted before it is done, not only the work that used the
-  buffer. bgpu does not refuse a buffer that is used while mapped: that check is the program's.
+  `map_async` of a buffer whose usage is mapping and copying alone (a readback or an upload buffer) calls
+  back once the last submission that named it is done; of a buffer with any other usage beside the mapping,
+  once all the work submitted before it is done. bgpu does not refuse a buffer that is used while mapped:
+  that check is the program's.
 - **Errors and loss.** Error scopes are per device and per thread; `on_uncaptured_error`'s handler is per
   device. With no handler, an uncaught error ends the process. Work done on another thread for a call (a
   pipeline made on a worker) runs in `device.carry_error_scopes().run(..)`, taken where the call was made, so
   that place's scopes catch its errors. `set_device_lost_callback` hears a lost device once, also when it is
   set after the loss.
 - **What is missing**, RFC 0004 sections 6 and 8:
-  - `map_async` that waits only for the buffer's own last use;
   - errors from recording commands (today most are panics);
   - render bundles.
 
