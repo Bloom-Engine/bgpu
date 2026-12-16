@@ -60,9 +60,15 @@ need() {
 # passed <log> <test>: the harness says ok for the test, on the test's line or, when another
 # test's line came between, at the start of a later line before the next test's. Another test's
 # line may stand right behind the "ok" in both places.
+# A test the harness called ignored or FAILED on its own line waits for no later "ok".
 passed() {
   awk -v t="test $2 ... " '
-    index($0, t) == 1 { if (substr($0, length(t) + 1, 2) == "ok") found = 1; else pend = 1; next }
+    index($0, t) == 1 {
+      rest = substr($0, length(t) + 1)
+      if (index(rest, "ok") == 1) found = 1
+      else if (index(rest, "ignored") != 1 && index(rest, "FAILED") != 1) pend = 1
+      next
+    }
     pend && index($0, "ok") == 1 { found = 1; pend = 0 }
     pend && /^test / { pend = 0 }
     END { exit !found }' "$out/$1" || nothing "the test $2 did not run and pass (no ok for it in $1)"
