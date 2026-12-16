@@ -312,6 +312,7 @@ impl CommandEncoder {
         // begins: Metal does not let an encoder go that was not ended. A pass that breaks them
         // begins all the same: where the checks are off, slice 0 is drawn into.
         let full = self.shared().errors.full();
+        let mut refused = false;
         if full || crate::gpu::limit_check::on() {
             let sliced =
                 |target: &crate::gpu::ColorTarget<'_>| target.view.sliced(target.depth_slice);
@@ -325,6 +326,7 @@ impl CommandEncoder {
                     panic!("{why}");
                 }
                 self.open.0.errors.recording(&mut self.invalid, why);
+                refused = true;
             }
         }
         self.blit = None;
@@ -381,6 +383,25 @@ impl CommandEncoder {
                 slice: None,
             }
         });
+        // Refused, and begun all the same (its commands are never submitted): without a target
+        // that names a slice an earlier one names. Metal's debug layer ends the process on two
+        // attachments of one slice, before the error could reach its scope.
+        if refused {
+            let mut named = Vec::new();
+            for (slot, target) in color.iter_mut().zip(targets.color) {
+                let Some(target) = target else { continue };
+                let sliced = target.view.sliced(target.depth_slice);
+                let slice = (
+                    sliced.texture,
+                    sliced.mip,
+                    crate::gpu::targets::depth_slice(sliced),
+                );
+                match named.contains(&slice) {
+                    true => *slot = None,
+                    false => named.push(slice),
+                }
+            }
+        }
         let times = targets.timestamps.as_ref().and_then(|times| {
             Some(metal::Timestamps {
                 samples: times.query_set.counters()?,
