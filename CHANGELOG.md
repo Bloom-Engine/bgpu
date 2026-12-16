@@ -10,6 +10,7 @@ Since 0.1.0-alpha.3:
 - **Metal:** building an acceleration structure on a device without `EXPERIMENTAL_RAY_QUERY` (a
   virtual GPU, for one) is a panic that names the feature. Before, it was an Objective-C exception
   that aborted the process.
+- **Metal:** an unused internal function is gone, and with it a warning in every Metal build.
 - **The API list:** `src/gpu/api.rs` is bgpu's own list of what a backend provides (it was
   `interface.rs`, the engine's subset). A backend written from scratch works from this list.
 - **Tests:** bgpu's API tests (`tests/`) take turns on WARP, Windows' software adapter, as the
