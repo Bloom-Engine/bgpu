@@ -53,10 +53,6 @@ pub fn texture_type(desc: &TextureDescriptor<'_>) -> MTLTextureType {
     }
 }
 
-pub fn new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Texture {
-    try_new_texture(device, desc).unwrap_or_else(|| panic!("gpu: no texture {:?}", desc.label))
-}
-
 /// None where Metal makes none: a format, size or usage this device does not have.
 pub fn try_new_texture(device: &Device, desc: &TextureDescriptor<'_>) -> Option<Texture> {
     let format = convert::try_format(desc.format)?;
