@@ -23,7 +23,7 @@ mod shader;
 pub use compute::{ComputePass, ComputePipeline};
 pub use group::{BindGroup, GroupLayout, Resource};
 pub use keep::{Dropped, Kept, List};
-pub use pass::Timestamps;
+pub use pass::{sample, Timestamps};
 pub use pass::{RenderPass, Target};
 pub use pipeline::BuildError;
 pub use pipeline::{RenderPipeline, RenderPipelineSource, Stage};

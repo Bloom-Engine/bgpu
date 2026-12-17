@@ -52,4 +52,13 @@ impl CommandEncoder {
     ) {
         unreachable!("the browser's device offers no ray queries")
     }
+
+    pub fn build_acceleration_structures_timed<'a>(
+        &mut self,
+        _: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        _: &Tlas,
+        _: Option<crate::gpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        unreachable!("the browser's device offers no ray queries")
+    }
 }

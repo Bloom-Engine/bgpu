@@ -105,7 +105,7 @@ impl QuerySet {
     pub fn destroy(&self) {}
 }
 
-fn stamp(list: &List, set: &QuerySet, index: u32) {
+pub(super) fn stamp(list: &List, set: &QuerySet, index: u32) {
     unsafe { list.EndQuery(&set.0 .0 .0, D3D12_QUERY_TYPE_TIMESTAMP, index) };
 }
 

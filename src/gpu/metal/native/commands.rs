@@ -115,7 +115,7 @@ enum Samples {
 
 impl QuerySet {
     /// Its timestamps; of an occlusion set, none.
-    fn counters(&self) -> Option<&ProtocolObject<dyn MTLCounterSampleBuffer>> {
+    pub(super) fn counters(&self) -> Option<&ProtocolObject<dyn MTLCounterSampleBuffer>> {
         match &*self.0 {
             Samples::Counters(samples) => Some(&**samples),
             Samples::Visibility(..) | Samples::Zeros(_) => None,

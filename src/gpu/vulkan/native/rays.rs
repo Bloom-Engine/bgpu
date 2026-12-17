@@ -348,10 +348,36 @@ impl CommandEncoder {
         meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
         scene: &Tlas,
     ) {
+        self.build_acceleration_structures_timed(meshes, scene, None)
+    }
+
+    /// As `build_acceleration_structures`, with the builds' start and end written to a timestamp
+    /// query set as a compute pass's would be.
+    pub fn build_acceleration_structures_timed<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        scene: &Tlas,
+        timestamp_writes: Option<crate::gpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        let end = timestamp_writes.as_ref().and_then(|t| {
+            let core = self.recorder().core.clone();
+            let commands = self.recorder().flush();
+            super::commands::stamps(
+                &core,
+                commands,
+                t.query_set,
+                t.beginning_of_pass_write_index,
+                t.end_of_pass_write_index,
+            )
+        });
         self.build_meshes(meshes.into_iter().collect());
         self.build_scene(scene);
         // What follows reads the scene.
-        self.recorder().flush();
+        let commands = self.recorder().flush();
+        if let Some((pool, index)) = end {
+            let core = self.recorder().core.clone();
+            super::commands::stamp(&core, commands, pool, index);
+        }
     }
 
     fn build_meshes(&mut self, meshes: Vec<BlasBuildEntry<'_>>) {

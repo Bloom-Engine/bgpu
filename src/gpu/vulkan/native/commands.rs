@@ -194,7 +194,7 @@ impl QuerySet {
 
 /// The timestamps of a pass. A query is reset where it is written: the first before the pass
 /// begins, in the pass's command buffer, and the second is returned to be written after it ends.
-fn stamps(
+pub(super) fn stamps(
     core: &super::core::Core,
     commands: vk::CommandBuffer,
     set: &QuerySet,
@@ -211,7 +211,12 @@ fn stamps(
     last.map(|index| (pool, index))
 }
 
-fn stamp(core: &super::core::Core, commands: vk::CommandBuffer, pool: vk::QueryPool, index: u32) {
+pub(super) fn stamp(
+    core: &super::core::Core,
+    commands: vk::CommandBuffer,
+    pool: vk::QueryPool,
+    index: u32,
+) {
     // When all before it has run: the stage wgpu asks for too.
     let stage = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
     unsafe { core.raw.cmd_write_timestamp(commands, stage, pool, index) };

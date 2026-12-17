@@ -6,7 +6,7 @@ use crate::gpu::Label;
 use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometrySizeDescriptor, IndexFormat,
+    BlasTriangleGeometrySizeDescriptor, ComputePassTimestampWrites, IndexFormat,
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -419,6 +419,25 @@ impl CommandEncoder {
         meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
         scene: &Tlas,
     ) {
+        self.build_acceleration_structures_timed(meshes, scene, None)
+    }
+
+    /// As `build_acceleration_structures`, with the builds' start and end written to a timestamp
+    /// query set as a compute pass's would be: the start at the first build's encoder, the end at
+    /// the scene's.
+    pub fn build_acceleration_structures_timed<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        scene: &Tlas,
+        timestamp_writes: Option<ComputePassTimestampWrites<'_>>,
+    ) {
+        let samples = timestamp_writes.as_ref().and_then(|t| {
+            Some((
+                t.query_set.counters()?,
+                t.beginning_of_pass_write_index,
+                t.end_of_pass_write_index,
+            ))
+        });
         // A destroyed or invalid vertex or index buffer: the build is not recorded
         // (`DeviceErrors::uses`).
         let meshes: Vec<_> = meshes.into_iter().collect();
@@ -433,8 +452,15 @@ impl CommandEncoder {
             }
         }
         objc2::rc::autoreleasepool(|_| {
-            self.build_meshes(meshes);
-            self.build_scene(scene);
+            let begin = samples.map(|(set, begin, _)| (set, begin));
+            let begin = if meshes.is_empty() {
+                begin
+            } else {
+                self.build_meshes(meshes, begin);
+                None
+            };
+            let end = samples.map(|(set, _, end)| (set, end));
+            self.build_scene(scene, begin, end);
         });
     }
 
@@ -451,7 +477,37 @@ impl CommandEncoder {
         buffer
     }
 
-    fn build_meshes(&mut self, meshes: Vec<BlasBuildEntry<'_>>) {
+    /// An encoder to build with; with a timestamp at its start and its end, where given.
+    fn build_encoder(
+        &mut self,
+        samples: Option<&ProtocolObject<dyn MTLCounterSampleBuffer>>,
+        start: Option<u32>,
+        end: Option<u32>,
+    ) -> Retained<ProtocolObject<dyn MTLAccelerationStructureCommandEncoder>> {
+        let encoder = match samples {
+            Some(samples) if start.is_some() || end.is_some() => {
+                let pass = MTLAccelerationStructurePassDescriptor::new();
+                unsafe {
+                    let to = pass.sampleBufferAttachments().objectAtIndexedSubscript(0);
+                    to.setSampleBuffer(Some(samples));
+                    to.setStartOfEncoderSampleIndex(metal::sample(start));
+                    to.setEndOfEncoderSampleIndex(metal::sample(end));
+                }
+                Some(
+                    self.raw()
+                        .accelerationStructureCommandEncoderWithDescriptor(&pass),
+                )
+            }
+            _ => self.raw().accelerationStructureCommandEncoder(),
+        };
+        encoder.expect("gpu: an encoder to build with")
+    }
+
+    fn build_meshes(
+        &mut self,
+        meshes: Vec<BlasBuildEntry<'_>>,
+        begin: Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, Option<u32>)>,
+    ) {
         if meshes.is_empty() {
             return;
         }
@@ -499,8 +555,7 @@ impl CommandEncoder {
         }
         // A part for each, so they can be built side by side.
         let scratch = self.lend(scratch_size, false);
-        let encoder = self.raw().accelerationStructureCommandEncoder();
-        let encoder = encoder.expect("gpu: an encoder to build with");
+        let encoder = self.build_encoder(begin.map(|b| b.0), begin.and_then(|b| b.1), None);
         for (mesh, descriptor, refit, at) in builds {
             if refit {
                 unsafe {
@@ -526,7 +581,12 @@ impl CommandEncoder {
 
     /// In an encoder of its own: the scene's dependence on the meshes goes through
     /// numbers Metal does not follow, so it is told of them here.
-    fn build_scene(&mut self, tlas: &Tlas) {
+    fn build_scene(
+        &mut self,
+        tlas: &Tlas,
+        begin: Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, Option<u32>)>,
+        end: Option<(&ProtocolObject<dyn MTLCounterSampleBuffer>, Option<u32>)>,
+    ) {
         let all = &*tlas.0;
         let instances = all.instances();
         let descriptors: Vec<_> = instances.iter().flatten().map(|i| i.descriptor()).collect();
@@ -546,8 +606,8 @@ impl CommandEncoder {
             .raw
             .accelerationStructureSizesWithDescriptor(&descriptor);
         let scratch = self.lend(sizes.buildScratchBufferSize, false);
-        let encoder = self.raw().accelerationStructureCommandEncoder();
-        let encoder = encoder.expect("gpu: an encoder to build with");
+        let samples = begin.or(end).map(|b| b.0);
+        let encoder = self.build_encoder(samples, begin.and_then(|b| b.1), end.and_then(|e| e.1));
         // The meshes the scene is built over, named here once each, however many instances a
         // mesh has and wherever they are: also with a residency set (scene.rs), which keeps them
         // resident for the traces but does not stand in for this. Without the names, the build
