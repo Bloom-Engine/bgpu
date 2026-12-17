@@ -48,7 +48,7 @@ bgpu is on crates.io as an alpha. Name the version exactly: the API still change
 
 ```toml
 [dependencies]
-bgpu = "=0.1.0-alpha.4"
+bgpu = "=0.1.0-alpha.5"
 ```
 
 Or from git, for what is not released yet. Pin a `rev` for a build that must not move.
