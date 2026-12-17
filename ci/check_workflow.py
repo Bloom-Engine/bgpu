@@ -3,8 +3,9 @@
 until bgpu got its own repository): every step runs in bash, none is advisory, each of the four
 devices is one `ci/kit.sh <target>` job whose logs are uploaded, Windows' lavapipe and the Vulkan
 SDK are pinned by version and checksum, and the kit says when it proved nothing and what Metal
-device it found; the macOS row of the tests lints, and no job but the Metal kit runs on macOS
-alone; and a closed pull request's run is cancelled (pr-closed.yml joins its group).
+device it found; the macOS row of the tests lints and checks Apple's other systems, with the lock and
+with the newest dependencies, and no job but the Metal kit runs on macOS alone; and a closed pull
+request's run is cancelled (pr-closed.yml joins its group).
 
     python3 ci/check_workflow.py      exit 0 when every rule holds, 1 with a FAIL line per rule broken
 """
@@ -27,11 +28,13 @@ CLOSED = [
 
 
 # macOS runners are the bottleneck (Bloom-Engine/engine issue 593): two macOS jobs a run, the
-# tests' macOS row, which also lints, and the Metal kit.
+# tests' macOS row, which also lints and checks iOS, tvOS and visionOS, and the Metal kit.
 LINT = [
     "        if: ${{ matrix.os == 'macos-15' }}\n        run: cargo fmt --check\n",
     "        if: ${{ !cancelled() && matrix.os == 'macos-15' }}\n        run: |\n          cargo clippy --release --locked --no-deps -- \\\n",
     "        if: ${{ !cancelled() }}\n        run: cargo test --release --locked\n",
+    "        if: ${{ !cancelled() && matrix.os == 'macos-15' }}\n        run: |\n          cargo check --release --locked --lib --target aarch64-apple-ios \\\n            --target aarch64-apple-tvos --target aarch64-apple-visionos\n",
+    "        if: ${{ !cancelled() && matrix.os == 'macos-15' }}\n        run: |\n          cargo update\n          cargo check --release --lib --target aarch64-apple-darwin --target aarch64-apple-ios \\\n            --target aarch64-apple-tvos --target aarch64-apple-visionos\n",
 ]
 
 
@@ -77,12 +80,14 @@ def main():
         # The rules must see a broken workflow: one job's kit call taken out, one step made advisory.
         broken = workflow.replace("        run: ci/kit.sh warp\n", "        run: true\n") + "\n# continue-on-error: true\n"
         broken = broken.replace("        run: cargo fmt --check\n", "        run: true\n")
+        broken = broken.replace("          cargo update\n", "")
         found = problems(broken, kit, closed.replace("cancel-in-progress: true", "cancel-in-progress: false"))
         wanted = [
             "bgpu.yml does not run: ci/kit.sh warp",
             "bgpu.yml contains an advisory step",
             "pr-closed.yml must keep: " + " ".join(CLOSED[1].split()),
             "bgpu.yml: the tests job must keep: " + " ".join(LINT[0].split()),
+            "bgpu.yml: the tests job must keep: " + " ".join(LINT[4].split()),
         ]
         missed = [w for w in wanted if w not in found]
         for m in missed:

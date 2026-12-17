@@ -1,5 +1,12 @@
 # Changes
 
+## 0.1.0-alpha.6, not released yet
+
+- **iOS, tvOS and visionOS build again with the newest `libc`.** The process's footprint
+  (`gpu::memory::State::footprint`) was read with `proc_pid_rusage`, which `libc` declares for
+  macOS alone from 0.2.190, so a program that added bgpu for iOS did not compile. It is now read
+  with Mach's `task_info`, which is public on all four systems. The number is the same.
+
 ## 0.1.0-alpha.5
 
 - **`Device::memory_report()`:** live GPU memory by kind (`gpu::memory::MemoryReport`), with
