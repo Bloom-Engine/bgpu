@@ -86,6 +86,11 @@ jobs:
   # perf), on a Mac so that the Metal backend is the one clippy reads. It was a job of its own;
   # macOS runners are the queue's bottleneck and a waiting job costs its slot whatever its length
   # (Bloom-Engine/engine issue 593). Each step runs even when an earlier one failed.
+  #
+  # And it checks iOS, tvOS and visionOS, which no job runs: once with bgpu's own lock, and once with
+  # every dependency at its newest, which is what a program that adds bgpu today gets. The second can
+  # go red with no change here, when a dependency's release breaks bgpu: that is what it is for (libc
+  # 0.2.190 took a function away from iOS, and the lock hid it).
   tests:
     strategy:
       fail-fast: false
@@ -98,6 +103,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.os == 'macos-15' && 'aarch64-apple-ios,aarch64-apple-tvos,aarch64-apple-visionos' || '' }}
       # (rustfmt sorts modules that stand together: in src/gpu/mod.rs a blank line before a comment
       # keeps it with the module it explains)
       - name: cargo fmt --check
@@ -119,6 +125,18 @@ jobs:
       - name: cargo test --release --locked
         if: ${{ !cancelled() }}
         run: cargo test --release --locked
+      - name: cargo check for iOS, tvOS and visionOS, with the lock
+        if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        run: |
+          cargo check --release --locked --lib --target aarch64-apple-ios \
+            --target aarch64-apple-tvos --target aarch64-apple-visionos
+      # The job's last step: it rewrites Cargo.lock.
+      - name: cargo check for Apple's systems, with the newest dependencies
+        if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        run: |
+          cargo update
+          cargo check --release --lib --target aarch64-apple-darwin --target aarch64-apple-ios \
+            --target aarch64-apple-tvos --target aarch64-apple-visionos
 
   # Bloom's Vulkan on Mesa's lavapipe, validation layer on: the library's GPU tests, the Vulkan
   # test rig, the API tests (golden pictures, negotiation, ray queries and refits) and a window

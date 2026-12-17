@@ -149,7 +149,7 @@ pub struct State {
     pub recommended: u64,
     /// `hasUnifiedMemory`.
     pub unified: bool,
-    /// The process's physical footprint (`proc_pid_rusage`, `ri_phys_footprint`), bytes.
+    /// The process's physical footprint (`task_info`, `TASK_VM_INFO`, `phys_footprint`), bytes.
     pub footprint: Option<u64>,
     /// The highest memory pressure seen since the last `state()`: 1 normal, 2 warning, 4 critical
     /// (`kern.memorystatus_vm_pressure_level`), 0 when the system does not say.
@@ -189,24 +189,71 @@ pub fn sample_pressure() {
     }
 }
 
+/// The process's footprint from Mach's `task_info`, which the public headers of macOS, iOS, tvOS and
+/// visionOS all declare (`mach/task.h`, `mach/task_info.h`). `proc_pid_rusage` gives the same number,
+/// but only macOS's headers declare it, and from 0.2.190 the libc crate does so for macOS alone.
+/// Declared here rather than taken from libc, which has no `TASK_VM_INFO` and calls its
+/// `mach_task_self` deprecated.
+#[cfg(bloom_metal)]
+mod mach {
+    /// `TASK_VM_INFO`.
+    const TASK_VM_INFO: u32 = 22;
+    /// `TASK_VM_INFO_REV1_COUNT`: the record up to `phys_footprint`, in `natural_t`s. The kernel
+    /// fills as much of the record as it is asked for, so the later revisions are left out.
+    const REV1_COUNT: u32 = 38;
+
+    /// `struct task_vm_info` up to its first revision.
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct TaskVmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        /// `resident_size` to `compressed_lifetime`: sixteen sizes not read here.
+        sizes: [u64; 16],
+        phys_footprint: u64,
+    }
+
+    const _: () = assert!(std::mem::size_of::<TaskVmInfo>() == REV1_COUNT as usize * 4);
+    const _: () = assert!(std::mem::offset_of!(TaskVmInfo, phys_footprint) == 144);
+
+    extern "C" {
+        /// This task's port: what the C macro `mach_task_self()` reads.
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
+    }
+
+    /// `phys_footprint`, bytes; `None` when the system does not give it.
+    pub fn footprint() -> Option<u64> {
+        let mut info = TaskVmInfo::default();
+        let mut count = REV1_COUNT;
+        // SAFETY: this task's own port, set before the program starts, and a record of `count`
+        // `natural_t`s, which the kernel writes no further than.
+        let result = unsafe {
+            task_info(
+                mach_task_self_,
+                TASK_VM_INFO,
+                (&mut info as *mut TaskVmInfo).cast(),
+                &mut count,
+            )
+        };
+        // 0 is KERN_SUCCESS; a smaller count back means the record ends before the footprint.
+        (result == 0 && count >= REV1_COUNT).then_some(info.phys_footprint)
+    }
+}
+
 /// The memory state now, and the pressure since the last call. `None` on other backends.
 pub fn state() -> Option<State> {
     #[cfg(bloom_metal)]
     {
         use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
         let device = MTLCreateSystemDefaultDevice()?;
-        // SAFETY: a zeroed v2 record of the size the flavour asks for, for this process.
-        let footprint = unsafe {
-            let mut info: libc::rusage_info_v2 = std::mem::zeroed();
-            let out = (&mut info as *mut libc::rusage_info_v2).cast();
-            (libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, out) == 0)
-                .then_some(info.ri_phys_footprint)
-        };
         Some(State {
             allocated: device.currentAllocatedSize() as u64,
             recommended: device.recommendedMaxWorkingSetSize(),
             unified: device.hasUnifiedMemory(),
-            footprint,
+            footprint: mach::footprint(),
             pressure: PRESSURE.swap(0, Relaxed),
             thermal: THERMAL.swap(0, Relaxed),
         })
@@ -321,6 +368,36 @@ mod tests {
             eprintln!("memory report: this backend counts no kind");
         }
         drop(buffer);
+    }
+
+    /// The footprint is the number `proc_pid_rusage` gives, which it was read from before. Other
+    /// tests allocate at the same time, so the two are compared in a moment when it stands still:
+    /// one reading between two equal ones of the other call.
+    #[cfg(all(bloom_metal, target_os = "macos"))]
+    #[test]
+    fn the_footprint_is_the_one_proc_pid_rusage_gives() {
+        fn rusage() -> u64 {
+            // SAFETY: a zeroed v2 record, the flavour asked for, of this process.
+            unsafe {
+                let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+                let out = (&mut info as *mut libc::rusage_info_v2).cast();
+                let result = libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, out);
+                assert_eq!(result, 0, "proc_pid_rusage");
+                info.ri_phys_footprint
+            }
+        }
+        let mut last = (0, 0, 0);
+        for _ in 0..10_000 {
+            let before = rusage();
+            let ours = mach::footprint().expect("task_info gives a footprint");
+            last = (before, ours, rusage());
+            if last.0 == last.1 && last.1 == last.2 {
+                assert!(ours > 0);
+                eprintln!("memory footprint: {ours} bytes from both calls");
+                return;
+            }
+        }
+        panic!("the two calls never agreed; the last readings: {last:?}");
     }
 
     #[test]
