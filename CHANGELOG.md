@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0-alpha.6, not released yet
+## 0.1.0-alpha.6
 
 - **iOS, tvOS and visionOS build again with the newest `libc`.** The process's footprint
   (`gpu::memory::State::footprint`) was read with `proc_pid_rusage`, which `libc` declares for
