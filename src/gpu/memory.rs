@@ -9,13 +9,14 @@
 //! and "not counted" are never the same answer.
 #![cfg_attr(not(bloom_metal), allow(dead_code))]
 
-use crate::gpu::BufferUsages;
+use crate::gpu::{BufferUsages, TextureUsages};
 use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 /// What a piece of GPU memory is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Kind {
+    /// A texture that no pass draws into: pictures, and what compute passes write.
     Texture,
     /// A buffer is counted once, by the first of its usages in this order.
     VertexBuffer,
@@ -29,9 +30,11 @@ pub enum Kind {
     Blas,
     /// A scene's acceleration structure.
     Tlas,
+    /// A texture with `RENDER_ATTACHMENT` usage, the surface's while the program holds one.
+    RenderTarget,
 }
 
-const KINDS: usize = 8;
+const KINDS: usize = 9;
 
 impl Kind {
     /// Every kind, in the order they are declared.
@@ -44,6 +47,7 @@ impl Kind {
         Kind::Staging,
         Kind::Blas,
         Kind::Tlas,
+        Kind::RenderTarget,
     ];
 }
 
@@ -281,6 +285,15 @@ pub(crate) fn buffer_kind(usage: BufferUsages) -> Kind {
     }
 }
 
+/// The kind a texture of `usage` is counted as.
+pub(crate) fn texture_kind(usage: TextureUsages) -> Kind {
+    if usage.contains(TextureUsages::RENDER_ATTACHMENT) {
+        Kind::RenderTarget
+    } else {
+        Kind::Texture
+    }
+}
+
 /// `bytes` of `kind` until it is dropped: kept with the object it counts.
 #[derive(Debug)]
 pub(crate) struct Held {
@@ -410,5 +423,26 @@ mod tests {
         );
         assert_eq!(buffer_kind(BufferUsages::UNIFORM), Kind::UniformBuffer);
         assert_eq!(buffer_kind(BufferUsages::STORAGE), Kind::OtherBuffer);
+    }
+
+    #[test]
+    fn a_texture_that_is_drawn_into_is_a_render_target() {
+        let sampled = TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST;
+        assert_eq!(texture_kind(sampled), Kind::Texture);
+        assert_eq!(
+            texture_kind(sampled | TextureUsages::STORAGE_BINDING),
+            Kind::Texture
+        );
+        assert_eq!(
+            texture_kind(sampled | TextureUsages::RENDER_ATTACHMENT),
+            Kind::RenderTarget
+        );
+    }
+
+    #[test]
+    fn every_kind_is_at_its_own_number() {
+        for (at, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, at);
+        }
     }
 }
