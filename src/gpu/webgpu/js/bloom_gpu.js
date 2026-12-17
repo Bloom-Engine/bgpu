@@ -65,7 +65,7 @@ const FEATURES = ["texture-compression-bc", "texture-compression-etc2", "texture
 
 /** Asks the browser for a device and makes the backend's side for it. A page does this before the
  *  engine starts, because the engine does not wait for a device; so the page names what the engine will
- *  ask for, and the engine refuses a device that is anything else (`Adapter::request_device`).
+ *  ask for: the engine refuses a device that lacks a feature or has other limits (`Adapter::request_device`).
  *  `features`: names, taken when the adapter has them. `limits`: "all" for every limit at the adapter's
  *  value, or the names of the limits to raise to the adapter's value, the others staying at the
  *  specification's defaults. Null without WebGPU. */
