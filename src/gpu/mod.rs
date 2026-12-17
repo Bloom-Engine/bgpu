@@ -84,6 +84,8 @@ mod read_only_depth_tests;
 mod resolve_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod stencil_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod vertex_format_tests;
 
 // Not through an external backend: `gpu::Validation` is the backend's own there.
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]

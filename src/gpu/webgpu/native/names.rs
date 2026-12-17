@@ -7,6 +7,7 @@ use super::{
     TextureAspect, TextureDimension, TextureFormat, TextureSampleType, TextureViewDimension,
     VertexFormat, VertexStepMode,
 };
+use crate::gpu::vocab::WEBGPU_VERTEX_FORMATS;
 
 /// The formats in the order of the JavaScript list.
 pub const FORMATS: [TextureFormat; 67] = {
@@ -216,56 +217,8 @@ pub fn step_mode(mode: VertexStepMode) -> u32 {
     }
 }
 
-/// The vertex formats in the order of the JavaScript list.
-pub const VERTEX_FORMATS: [VertexFormat; 41] = {
-    use VertexFormat::*;
-    [
-        Uint8,
-        Uint8x2,
-        Uint8x4,
-        Sint8,
-        Sint8x2,
-        Sint8x4,
-        Unorm8,
-        Unorm8x2,
-        Unorm8x4,
-        Snorm8,
-        Snorm8x2,
-        Snorm8x4,
-        Uint16,
-        Uint16x2,
-        Uint16x4,
-        Sint16,
-        Sint16x2,
-        Sint16x4,
-        Unorm16,
-        Unorm16x2,
-        Unorm16x4,
-        Snorm16,
-        Snorm16x2,
-        Snorm16x4,
-        Float16,
-        Float16x2,
-        Float16x4,
-        Float32,
-        Float32x2,
-        Float32x3,
-        Float32x4,
-        Uint32,
-        Uint32x2,
-        Uint32x3,
-        Uint32x4,
-        Sint32,
-        Sint32x2,
-        Sint32x3,
-        Sint32x4,
-        Unorm10_10_10_2,
-        Unorm8x4Bgra,
-    ]
-};
-
 pub fn vertex_format(format: VertexFormat) -> u32 {
-    match VERTEX_FORMATS.iter().position(|f| *f == format) {
+    match WEBGPU_VERTEX_FORMATS.iter().position(|f| *f == format) {
         Some(at) => at as u32,
         None => panic!("gpu: the browser has no vertex format {format:?}"),
     }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Every vertex format of the WebGPU specification works on every backend.** Metal took 9 of the 41
+  and Vulkan 23; a pipeline with another panicked ("no Metal vertex format for Snorm16x4").
 - **Render targets are counted apart from other textures:** `gpu::memory::Kind::RenderTarget`, a
   texture with `RENDER_ATTACHMENT` usage. `Kind::Texture` counts the others, what compute passes
   write included; before, it counted both. A `match` over every `Kind` needs the new arm.

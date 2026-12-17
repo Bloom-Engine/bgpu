@@ -125,16 +125,51 @@ pub fn vertex_format(format: VertexFormat) -> MTLVertexFormat {
     use MTLVertexFormat as M;
     use VertexFormat as V;
     match format {
+        V::Uint8 => M::UChar,
+        V::Uint8x2 => M::UChar2,
+        V::Uint8x4 => M::UChar4,
+        V::Sint8 => M::Char,
+        V::Sint8x2 => M::Char2,
+        V::Sint8x4 => M::Char4,
+        V::Unorm8 => M::UCharNormalized,
+        V::Unorm8x2 => M::UChar2Normalized,
+        V::Unorm8x4 => M::UChar4Normalized,
+        V::Snorm8 => M::CharNormalized,
+        V::Snorm8x2 => M::Char2Normalized,
+        V::Snorm8x4 => M::Char4Normalized,
+        V::Uint16 => M::UShort,
+        V::Uint16x2 => M::UShort2,
+        V::Uint16x4 => M::UShort4,
+        V::Sint16 => M::Short,
+        V::Sint16x2 => M::Short2,
+        V::Sint16x4 => M::Short4,
+        V::Unorm16 => M::UShortNormalized,
+        V::Unorm16x2 => M::UShort2Normalized,
+        V::Unorm16x4 => M::UShort4Normalized,
+        V::Snorm16 => M::ShortNormalized,
+        V::Snorm16x2 => M::Short2Normalized,
+        V::Snorm16x4 => M::Short4Normalized,
+        V::Float16 => M::Half,
+        V::Float16x2 => M::Half2,
+        V::Float16x4 => M::Half4,
         V::Float32 => M::Float,
         V::Float32x2 => M::Float2,
         V::Float32x3 => M::Float3,
         V::Float32x4 => M::Float4,
         V::Uint32 => M::UInt,
+        V::Uint32x2 => M::UInt2,
+        V::Uint32x3 => M::UInt3,
         V::Uint32x4 => M::UInt4,
-        V::Uint8x4 => M::UChar4,
-        V::Unorm8x4 => M::UChar4Normalized,
-        V::Uint16x4 => M::UShort4,
-        other => panic!("gpu: no Metal vertex format for {other:?}"),
+        V::Sint32 => M::Int,
+        V::Sint32x2 => M::Int2,
+        V::Sint32x3 => M::Int3,
+        V::Sint32x4 => M::Int4,
+        V::Unorm10_10_10_2 => M::UInt1010102Normalized,
+        V::Unorm8x4Bgra => M::UChar4Normalized_BGRA,
+        // WebGPU has none of these (every other format is named: a missing one must not compile).
+        V::Float64 | V::Float64x2 | V::Float64x3 | V::Float64x4 => {
+            panic!("gpu: no Metal vertex format for {format:?}")
+        }
     }
 }
 

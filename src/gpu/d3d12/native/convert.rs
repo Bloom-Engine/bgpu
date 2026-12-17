@@ -194,7 +194,10 @@ pub fn vertex_format(format: VertexFormat) -> DXGI_FORMAT {
         V::Float32x4 => DXGI_FORMAT_R32G32B32A32_FLOAT,
         V::Unorm10_10_10_2 => DXGI_FORMAT_R10G10B10A2_UNORM,
         V::Unorm8x4Bgra => DXGI_FORMAT_B8G8R8A8_UNORM,
-        other => panic!("gpu: no vertex format {other:?} on Direct3D 12"),
+        // WebGPU has none of these (every other format is named: a missing one must not compile).
+        V::Float64 | V::Float64x2 | V::Float64x3 | V::Float64x4 => {
+            panic!("gpu: no vertex format {format:?} on Direct3D 12")
+        }
     }
 }
 
