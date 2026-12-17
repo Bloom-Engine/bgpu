@@ -364,8 +364,26 @@ impl CommandEncoder {
         meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
         scene: &Tlas,
     ) {
+        self.build_acceleration_structures_timed(meshes, scene, None)
+    }
+
+    /// As `build_acceleration_structures`, with the builds' start and end written to a timestamp
+    /// query set as a compute pass's would be.
+    pub fn build_acceleration_structures_timed<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        scene: &Tlas,
+        timestamp_writes: Option<crate::gpu::ComputePassTimestampWrites<'_>>,
+    ) {
         // What wrote the vertices, and what read the structures before, is done first.
         self.recorder().flush();
+        if let Some((set, index)) = timestamp_writes
+            .as_ref()
+            .and_then(|t| Some((t.query_set, t.beginning_of_pass_write_index?)))
+        {
+            let list = self.recorder().commands().clone();
+            super::commands::stamp(&list, set, index);
+        }
         if self.build_meshes(meshes.into_iter().collect()) {
             let list = self.recorder().commands().clone();
             built(
@@ -376,6 +394,12 @@ impl CommandEncoder {
         self.build_scene(scene);
         let list = self.recorder().commands().clone();
         built(&list, D3D12_BARRIER_SYNC_ALL);
+        if let Some((set, index)) = timestamp_writes
+            .as_ref()
+            .and_then(|t| Some((t.query_set, t.end_of_pass_write_index?)))
+        {
+            super::commands::stamp(&list, set, index);
+        }
         // What follows waits for everything before it as well.
         self.recorder().unknown();
     }

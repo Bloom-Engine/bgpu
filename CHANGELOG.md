@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Acceleration-structure builds can be timed:** `CommandEncoder::build_acceleration_structures_timed`
+  takes a compute pass's `ComputePassTimestampWrites`, the start written before the first build and
+  the end after the scene's (Metal: the acceleration-structure pass's sample buffer; Vulkan and
+  Direct3D 12: timestamps around the builds). A profiler that times passes by completion booked the
+  builds' GPU time to whatever timed pass ended next.
 - **Every vertex format of the WebGPU specification works on every backend.** Metal took 9 of the 41
   and Vulkan 23; a pipeline with another panicked ("no Metal vertex format for Snorm16x4").
 - **Render targets are counted apart from other textures:** `gpu::memory::Kind::RenderTarget`, a

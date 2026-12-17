@@ -59,4 +59,15 @@ impl CommandEncoder {
     ) {
         todo!()
     }
+
+    /// As `build_acceleration_structures`, with the builds' start and end written to a timestamp
+    /// query set as a compute pass's would be.
+    pub fn build_acceleration_structures_timed<'a>(
+        &mut self,
+        meshes: impl IntoIterator<Item = BlasBuildEntry<'a>>,
+        scene: &Tlas,
+        timestamp_writes: Option<crate::gpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        todo!()
+    }
 }
