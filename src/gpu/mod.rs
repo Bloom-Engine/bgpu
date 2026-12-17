@@ -59,6 +59,8 @@ mod blend_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod clear_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod compressed_array_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod depth_slice_tests;
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_d3d12)))]
 mod destroy_tests;

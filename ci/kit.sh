@@ -178,7 +178,13 @@ lines=("^integer clears: ok$" "^mapping: map_async to write: ok$" "^mapping: map
   "^uncaught: ok$" "^invalid copy: ok$" "^timestamps refused: ok$" "^aspect copies: ok$" "^device destroy: ok$"
   "^depth slice: ok$" "^depth slice: two in a pass: ok$" "^depth slice: a mip: ok$" "^depth slice: integer clear: ok$"
   "^depth slice: refused: ok$"
-  "^mapping: last use: ok$" "^mapping: write then map: ok$")
+  "^mapping: last use: ok$" "^mapping: write then map: ok$" "^compressed arrays: bc7: ok$")
+# ASTC: Apple's GPUs have it. WARP and lavapipe do not offer it, and the test says "NOT RUN" there,
+# which results.txt repeats: no row but Metal's proves it.
+case "$target" in
+  metal) lines+=("^compressed arrays: astc 4x4: ok$") ;;
+  *) lines+=("^compressed arrays: astc 4x4: (ok$|NOT RUN, )") ;;
+esac
 case "$target" in
   warp) ;;
   *) lines+=("^destroy refused: ok$") ;;
@@ -266,5 +272,6 @@ fi
     "$out"/api.log | sort -u
   # -o: with --nocapture a library test's skip line can follow "test <name> ... " on its line.
   grep -ohE "skip: .*" "$out"/library.log | sort -u
+  grep -ohE "compressed arrays: .*" "$out"/library.log | sort -u
 } >> "$out/results.txt"
 say "kit $target: ok"
