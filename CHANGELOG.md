@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Render targets are counted apart from other textures:** `gpu::memory::Kind::RenderTarget`, a
+  texture with `RENDER_ATTACHMENT` usage. `Kind::Texture` counts the others, what compute passes
+  write included; before, it counted both. A `match` over every `Kind` needs the new arm.
 - **In the browser, a device with more features than asked for is accepted.** `request_device`
   refused a page's device whose features were not exactly those asked for; now only a missing
   feature is an error, and the message names it. The `Device` still reports only the features
