@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- **In the browser, a device with more features than asked for is accepted.** `request_device`
+  refused a page's device whose features were not exactly those asked for; now only a missing
+  feature is an error, and the message names it. The `Device` still reports only the features
+  asked for. Limits must still match exactly.
+
 ## 0.1.0-alpha.6
 
 - **iOS, tvOS and visionOS build again with the newest `libc`.** The process's footprint

@@ -185,13 +185,14 @@ impl Adapter {
         &self,
         desc: &DeviceDescriptor<'_>,
     ) -> Ready<Result<(Device, Queue), RequestDeviceError>> {
-        // The page made the device before this was asked. It must be the device asked for here and
-        // no looser, or an overrun that the browser would report passes unseen.
+        // The page made the device before this was asked. A feature more than asked is fine: the
+        // `Device` made here names only those asked for. A missing one is not. The limits must be
+        // the ones asked for and no looser, or an overrun that the browser would report passes unseen.
         let has = self.features();
-        if has != desc.required_features {
-            let (asked, has) = (desc.required_features, has);
+        let missing = desc.required_features - has;
+        if !missing.is_empty() {
             return ready(Err(RequestDeviceError(format!(
-                "the page's device has the features {has:?}, the engine asks {asked:?}"
+                "the page's device lacks the features {missing:?}; it has {has:?}"
             ))));
         }
         let has = limits(|name| unsafe { imports::limit(name.as_ptr(), name.len()) });
