@@ -396,11 +396,37 @@ pub fn descriptor_type(ty: &crate::gpu::BindingType) -> vk::DescriptorType {
     }
 }
 
-/// Vertex formats the engine's pipelines use.
 pub fn vertex_format(format: crate::gpu::VertexFormat) -> vk::Format {
     use crate::gpu::VertexFormat as V;
     use vk::Format as F;
     match format {
+        V::Uint8 => F::R8_UINT,
+        V::Uint8x2 => F::R8G8_UINT,
+        V::Uint8x4 => F::R8G8B8A8_UINT,
+        V::Sint8 => F::R8_SINT,
+        V::Sint8x2 => F::R8G8_SINT,
+        V::Sint8x4 => F::R8G8B8A8_SINT,
+        V::Unorm8 => F::R8_UNORM,
+        V::Unorm8x2 => F::R8G8_UNORM,
+        V::Unorm8x4 => F::R8G8B8A8_UNORM,
+        V::Snorm8 => F::R8_SNORM,
+        V::Snorm8x2 => F::R8G8_SNORM,
+        V::Snorm8x4 => F::R8G8B8A8_SNORM,
+        V::Uint16 => F::R16_UINT,
+        V::Uint16x2 => F::R16G16_UINT,
+        V::Uint16x4 => F::R16G16B16A16_UINT,
+        V::Sint16 => F::R16_SINT,
+        V::Sint16x2 => F::R16G16_SINT,
+        V::Sint16x4 => F::R16G16B16A16_SINT,
+        V::Unorm16 => F::R16_UNORM,
+        V::Unorm16x2 => F::R16G16_UNORM,
+        V::Unorm16x4 => F::R16G16B16A16_UNORM,
+        V::Snorm16 => F::R16_SNORM,
+        V::Snorm16x2 => F::R16G16_SNORM,
+        V::Snorm16x4 => F::R16G16B16A16_SNORM,
+        V::Float16 => F::R16_SFLOAT,
+        V::Float16x2 => F::R16G16_SFLOAT,
+        V::Float16x4 => F::R16G16B16A16_SFLOAT,
         V::Float32 => F::R32_SFLOAT,
         V::Float32x2 => F::R32G32_SFLOAT,
         V::Float32x3 => F::R32G32B32_SFLOAT,
@@ -411,19 +437,13 @@ pub fn vertex_format(format: crate::gpu::VertexFormat) -> vk::Format {
         V::Uint32x4 => F::R32G32B32A32_UINT,
         V::Sint32 => F::R32_SINT,
         V::Sint32x2 => F::R32G32_SINT,
+        V::Sint32x3 => F::R32G32B32_SINT,
         V::Sint32x4 => F::R32G32B32A32_SINT,
-        V::Uint16x2 => F::R16G16_UINT,
-        V::Uint16x4 => F::R16G16B16A16_UINT,
-        V::Unorm16x2 => F::R16G16_UNORM,
-        V::Unorm16x4 => F::R16G16B16A16_UNORM,
-        V::Snorm16x2 => F::R16G16_SNORM,
-        V::Snorm16x4 => F::R16G16B16A16_SNORM,
-        V::Float16x2 => F::R16G16_SFLOAT,
-        V::Float16x4 => F::R16G16B16A16_SFLOAT,
-        V::Uint8x4 => F::R8G8B8A8_UINT,
-        V::Unorm8x4 => F::R8G8B8A8_UNORM,
-        V::Snorm8x4 => F::R8G8B8A8_SNORM,
         V::Unorm10_10_10_2 => F::A2B10G10R10_UNORM_PACK32,
-        other => panic!("gpu: no Vulkan format for the vertex format {other:?}"),
+        V::Unorm8x4Bgra => F::B8G8R8A8_UNORM,
+        // WebGPU has none of these (every other format is named: a missing one must not compile).
+        V::Float64 | V::Float64x2 | V::Float64x3 | V::Float64x4 => {
+            panic!("gpu: no Vulkan format for the vertex format {format:?}")
+        }
     }
 }

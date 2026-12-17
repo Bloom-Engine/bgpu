@@ -57,6 +57,56 @@ pub enum VertexFormat {
     Unorm8x4Bgra = 44,
 }
 
+/// The formats of the WebGPU specification, in the order of the browser's list
+/// (webgpu/js/bloom_gpu.js): every backend has them all. The 64-bit floats are not among them.
+#[cfg_attr(not(any(test, bloom_webgpu)), allow(dead_code))]
+pub(crate) const WEBGPU_VERTEX_FORMATS: [VertexFormat; 41] = {
+    use VertexFormat::*;
+    [
+        Uint8,
+        Uint8x2,
+        Uint8x4,
+        Sint8,
+        Sint8x2,
+        Sint8x4,
+        Unorm8,
+        Unorm8x2,
+        Unorm8x4,
+        Snorm8,
+        Snorm8x2,
+        Snorm8x4,
+        Uint16,
+        Uint16x2,
+        Uint16x4,
+        Sint16,
+        Sint16x2,
+        Sint16x4,
+        Unorm16,
+        Unorm16x2,
+        Unorm16x4,
+        Snorm16,
+        Snorm16x2,
+        Snorm16x4,
+        Float16,
+        Float16x2,
+        Float16x4,
+        Float32,
+        Float32x2,
+        Float32x3,
+        Float32x4,
+        Uint32,
+        Uint32x2,
+        Uint32x3,
+        Uint32x4,
+        Sint32,
+        Sint32x2,
+        Sint32x3,
+        Sint32x4,
+        Unorm10_10_10_2,
+        Unorm8x4Bgra,
+    ]
+};
+
 impl VertexFormat {
     /// Bytes one attribute of this format takes.
     pub const fn size(&self) -> u64 {
