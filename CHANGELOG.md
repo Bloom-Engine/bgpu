@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Vulkan: a window that is gone when it is configured no longer aborts.** `Surface::configure`
+  on a window the system has taken away (`ERROR_SURFACE_LOST_KHR`, `ERROR_NATIVE_WINDOW_IN_USE_KHR`;
+  an Android app started behind the lock screen) leaves the surface without a swapchain, as for a
+  minimised window: taking an image says `Outdated` until it is configured again. It panicked
+  (Bloom-Engine/engine#776).
 - **Acceleration-structure builds can be timed:** `CommandEncoder::build_acceleration_structures_timed`
   takes a compute pass's `ComputePassTimestampWrites`, the start written before the first build and
   the end after the scene's (Metal: the acceleration-structure pass's sample buffer; Vulkan and
