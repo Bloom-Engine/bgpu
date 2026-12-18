@@ -607,6 +607,8 @@ impl DeviceExt for Device {
         let mut padded = vec![0; whole];
         padded[..length].copy_from_slice(desc.contents);
         buffer.take_unzeroed();
+        // counted as the other backends count it: their init goes through write_buffer
+        crate::gpu::totals::uploaded(true, length);
         let shared = &*self.0;
         let mut state = shared.state();
         let raw = buffer.raw();
