@@ -477,8 +477,25 @@ impl Surface<'_> {
                 return shared.errors.invalid(why);
             }
         }
+        // A window that went away before it was configured (an Android Activity that lost its
+        // surface behind the lock screen, or in a rotation or app switch during start): no
+        // swapchain, as for a minimised window. Taking an image says `Outdated` until the
+        // platform configures again, on the same window or the next one.
+        let support = unsafe {
+            self.window.surfaces.get_physical_device_surface_support(
+                core.physical,
+                core.family,
+                self.window.raw,
+            )
+        };
+        if let Err(error) = support {
+            if window_gone(error) {
+                log::warn!("bloom vulkan: no swapchain yet, the window is gone ({error})");
+                return;
+            }
+        }
         assert!(
-            self.shown_by(core.physical, core.family),
+            support.unwrap_or(false),
             "gpu: the device cannot show pictures on this surface"
         );
         let has = self.raw_capabilities(core.physical);
@@ -591,6 +608,11 @@ impl Surface<'_> {
             Err(error) if shared.errors.full() => {
                 let why = format!("configure: no swapchain {config:?}: {error}");
                 return shared.errors.invalid(why);
+            }
+            // The window went away between the questions above and now: as above.
+            Err(error) if window_gone(error) => {
+                log::warn!("bloom vulkan: no swapchain yet, the window is gone ({error})");
+                return;
             }
             Err(error) => panic!("gpu: no swapchain {config:?}: {error}"),
         };
@@ -732,4 +754,12 @@ impl SurfaceTexture {
             shared.errors.tell();
         }
     }
+}
+
+/// The errors that say the window itself is gone or taken, not that the request was wrong.
+fn window_gone(error: vk::Result) -> bool {
+    matches!(
+        error,
+        vk::Result::ERROR_SURFACE_LOST_KHR | vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR
+    )
 }
