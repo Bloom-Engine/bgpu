@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.0-alpha.7
 
 - **Vulkan: a window that is gone when it is configured no longer aborts.** `Surface::configure`
   on a window the system has taken away (`ERROR_SURFACE_LOST_KHR`, `ERROR_NATIVE_WINDOW_IN_USE_KHR`;
