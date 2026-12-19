@@ -327,7 +327,7 @@ impl CommandEncoder {
         // WebGPU's rules of a depth slice, on the switch of the other checks. A pass that breaks
         // them still begins: where they are off, slice 0 is drawn into.
         let sliced = |color: &crate::gpu::ColorTarget<'_>| crate::gpu::targets::Sliced {
-            texture: std::sync::Arc::as_ptr(color.view.state()) as usize,
+            texture: color.view.state().id,
             mip: color.view.raw().mips.start,
             depth: color.view.raw().depth,
             slice: color.depth_slice,
@@ -349,7 +349,7 @@ impl CommandEncoder {
             let raw = view.raw();
             if checking {
                 parts.push(crate::gpu::usage_check::Part {
-                    texture: std::sync::Arc::as_ptr(view.state()) as usize,
+                    texture: view.state().id,
                     mips: raw.mips.start..raw.mips.start + 1,
                     layers: raw.layers.clone(),
                 });

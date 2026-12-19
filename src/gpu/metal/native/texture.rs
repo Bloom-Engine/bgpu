@@ -31,6 +31,8 @@ struct Info {
     life: Life,
     /// Made by this backend (`new`), not a drawable: its memory may be emptied (`destroy`).
     ours: bool,
+    /// Its number (`usage_check::texture_id`).
+    id: u64,
 }
 
 /// Part of a texture, or all of it. The same for as long as it lives.
@@ -92,6 +94,7 @@ impl Texture {
                 fresh: AtomicBool::new(false),
                 life: Life::default(),
                 ours: false,
+                id: crate::gpu::usage_check::texture_id(),
             }),
         )
     }
@@ -268,7 +271,7 @@ impl TextureView {
     pub(super) fn sliced(&self, slice: Option<u32>) -> crate::gpu::targets::Sliced {
         let volume = self.0.textureType() == MTLTextureType::Type3D;
         crate::gpu::targets::Sliced {
-            texture: Arc::as_ptr(&(self.1).1) as usize,
+            texture: (self.1).1.id,
             mip: self.2 .0.start,
             depth: volume.then(|| self.0.depth() as u32),
             slice,
@@ -281,7 +284,7 @@ impl TextureView {
             true => mips.start..mips.start + 1,
             false => mips,
         };
-        let texture = Arc::as_ptr(&(self.1).1) as usize;
+        let texture = (self.1).1.id;
         crate::gpu::usage_check::Part {
             texture,
             mips,
