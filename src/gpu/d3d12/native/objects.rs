@@ -238,7 +238,7 @@ impl Shown {
             true => (0..self.image.mips, 0..self.image.layers),
             false => (self.mips.clone(), self.layers.clone()),
         };
-        let texture = Arc::as_ptr(&self.image) as usize;
+        let texture = self.image.id;
         crate::gpu::usage_check::Part {
             texture,
             mips,

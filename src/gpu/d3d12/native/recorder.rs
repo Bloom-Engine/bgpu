@@ -121,6 +121,8 @@ pub struct ImageState {
     /// Which recorder asked last, and where it keeps this texture: its number above, the place
     /// below.
     slot: AtomicU64,
+    /// Its number (`usage_check::texture_id`).
+    pub id: u64,
 }
 
 impl ImageState {
@@ -138,6 +140,7 @@ impl ImageState {
             layers,
             known: Mutex::new(vec![known; (mips * layers) as usize].into()),
             slot: AtomicU64::new(0),
+            id: crate::gpu::usage_check::texture_id(),
         })
     }
 

@@ -12,12 +12,20 @@
 //! all its aspects is not drawn to.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// A part of a texture: the address of the backend's state for the texture (the same texture
-/// gives the same address in one backend), its mips and its layers.
+/// A number for a new texture, never given to another: the same texture has the same number in
+/// one backend. Not an address: a texture freed while a bind group still shows it (as WebGPU lets
+/// one drop a texture and its view) leaves its address to the next texture made.
+pub(crate) fn texture_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Relaxed)
+}
+
+/// A part of a texture: its number (`texture_id`), its mips and its layers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Part {
-    pub texture: usize,
+    pub texture: u64,
     pub mips: Range<u32>,
     pub layers: Range<u32>,
 }
@@ -96,7 +104,7 @@ pub(crate) fn label(label: Option<&str>, full: bool) -> Option<Box<str>> {
 mod tests {
     use super::*;
 
-    fn part(texture: usize, mips: Range<u32>, layers: Range<u32>) -> Part {
+    fn part(texture: u64, mips: Range<u32>, layers: Range<u32>) -> Part {
         Part {
             texture,
             mips,

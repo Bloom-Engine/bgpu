@@ -188,7 +188,7 @@ impl DepthTarget<'_> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sliced {
     /// The texture: the same number for the same texture, another for another.
-    pub texture: usize,
+    pub texture: u64,
     /// The view's first mip, the one drawn into.
     pub mip: u32,
     /// Of a 3D view: the texture's depth at that mip. `None` for every other view.
@@ -300,7 +300,7 @@ pub(crate) fn uses_blend_constant(targets: &[Option<crate::gpu::ColorTargetState
 mod depth_slice_tests {
     use super::{depth_slice, depth_slice_refused, Sliced};
 
-    fn target(texture: usize, depth: Option<u32>, slice: Option<u32>) -> Option<Sliced> {
+    fn target(texture: u64, depth: Option<u32>, slice: Option<u32>) -> Option<Sliced> {
         let mip = 0;
         Some(Sliced {
             texture,

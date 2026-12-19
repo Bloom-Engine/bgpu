@@ -89,6 +89,8 @@ mod vertex_format_tests;
 
 // Not through an external backend: `gpu::Validation` is the backend's own there.
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
+mod bind_group_life_tests;
+#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
 mod validation_tests;
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.

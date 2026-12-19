@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- **A bind group whose texture handle and view were dropped is no longer taken for a texture a pass
+  draws to.** The check that a pass does not read what it draws to (`Diagnostics::checks`, debug
+  builds, `Validation::Full`) named a texture by the address of the backend's state for it. On
+  Metal a bind group keeps the textures it shows but not that state, so a render target made after
+  the drop could come at the same address, and drawing with the group into it panicked ("binds ...
+  of a texture it draws to"), or was a validation error. Every texture now has a number of its own
+  on every backend, never given again.
+
 ## 0.1.0-alpha.7
 
 - **Vulkan: a window that is gone when it is configured no longer aborts.** `Surface::configure`

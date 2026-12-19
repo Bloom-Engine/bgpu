@@ -35,6 +35,8 @@ pub struct ImageState {
     /// Which recorder asked last, and where it keeps this image: its number above, the place
     /// below. A recorder that finds another's number looks the image up.
     slot: AtomicU64,
+    /// Its number (`usage_check::texture_id`).
+    pub id: u64,
 }
 
 /// To measure what the tracker costs, and only where the driver ignores layouts (MoltenVK):
@@ -63,6 +65,7 @@ impl ImageState {
             layers,
             known: Mutex::new(known.into()),
             slot: AtomicU64::new(0),
+            id: crate::gpu::usage_check::texture_id(),
         })
     }
 
