@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **HDR ASTC has a feature of its own: `Features::TEXTURE_COMPRESSION_ASTC_HDR`.** Metal reports it
+  on Apple6 GPUs and later (A13, M1), the family that makes `AstcChannel::Hdr` textures; Vulkan
+  where the device has `VK_EXT_texture_compression_astc_hdr` and its feature, which a device asked
+  for it is then made with; Direct3D 12 and the browser never. With `Validation::Full`, an HDR ASTC
+  texture needs it, as in WebGPU, where `TEXTURE_COMPRESSION_ASTC` was asked before. A program
+  could not tell where it might make one.
 - **A bind group whose texture handle and view were dropped is no longer taken for a texture a pass
   draws to.** The check that a pass does not read what it draws to (`Diagnostics::checks`, debug
   builds, `Validation::Full`) named a texture by the address of the backend's state for it. On

@@ -143,6 +143,11 @@ impl Adapter {
             Features::TEXTURE_COMPRESSION_ASTC,
             family(device, MTLGPUFamily::Apple2),
         );
+        // The family `has_format` makes HDR ASTC in.
+        out.set(
+            Features::TEXTURE_COMPRESSION_ASTC_HDR,
+            family(device, MTLGPUFamily::Apple6),
+        );
         // Every Metal GPU has `Depth32Float_Stencil8`, which `Depth24PlusStencil8` is already.
         out.set(Features::DEPTH32FLOAT_STENCIL8, true);
         // Every Apple GPU has ETC2 and EAC; Macs with other GPUs have none.
