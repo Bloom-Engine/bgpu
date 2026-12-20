@@ -121,6 +121,9 @@ fn needs(format: F) -> Option<Features> {
         _ if name.starts_with("Etc2") || name.starts_with("Eac") => {
             Features::TEXTURE_COMPRESSION_ETC2
         }
+        _ if name.starts_with("Astc") && name.contains("Hdr") => {
+            Features::TEXTURE_COMPRESSION_ASTC_HDR
+        }
         _ if name.starts_with("Astc") => Features::TEXTURE_COMPRESSION_ASTC,
         _ if format == F::Depth32FloatStencil8 => Features::DEPTH32FLOAT_STENCIL8,
         _ => return None,
@@ -129,16 +132,7 @@ fn needs(format: F) -> Option<Features> {
 
 /// Formats whose features bgpu does not name: an error is allowed.
 fn may_fail(format: F) -> bool {
-    matches!(
-        format,
-        F::R64Uint
-            | F::NV12
-            | F::P010
-            | F::Astc {
-                channel: C::Hdr,
-                ..
-            }
-    )
+    matches!(format, F::R64Uint | F::NV12 | F::P010)
 }
 
 #[test]
@@ -156,6 +150,7 @@ fn every_format_is_made_or_an_error_and_never_a_panic() {
         Features::TEXTURE_COMPRESSION_BC,
         Features::TEXTURE_COMPRESSION_ETC2,
         Features::TEXTURE_COMPRESSION_ASTC,
+        Features::TEXTURE_COMPRESSION_ASTC_HDR,
         Features::DEPTH32FLOAT_STENCIL8,
     ];
     let reported = adapter.features();

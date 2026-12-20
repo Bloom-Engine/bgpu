@@ -43,6 +43,10 @@ fn needs(format: TextureFormat) -> Option<Features> {
         | F::EacR11Snorm
         | F::EacRg11Unorm
         | F::EacRg11Snorm => Features::TEXTURE_COMPRESSION_ETC2,
+        F::Astc {
+            channel: crate::gpu::AstcChannel::Hdr,
+            ..
+        } => Features::TEXTURE_COMPRESSION_ASTC_HDR,
         F::Astc { .. } => Features::TEXTURE_COMPRESSION_ASTC,
         F::Depth32FloatStencil8 => Features::DEPTH32FLOAT_STENCIL8,
         _ => return None,

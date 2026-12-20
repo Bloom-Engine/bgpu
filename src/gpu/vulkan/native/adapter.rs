@@ -320,6 +320,26 @@ impl Adapter {
         unsafe { self.loaded.raw.get_physical_device_features(self.physical) }
     }
 
+    /// Whether the device samples HDR ASTC: its extension, and the feature in it.
+    fn astc_hdr(&self) -> bool {
+        let name = ash::ext::texture_compression_astc_hdr::NAME;
+        if !self
+            .extensions()
+            .iter()
+            .any(|e| e.extension_name_as_c_str() == Ok(name))
+        {
+            return false;
+        }
+        let mut hdr = vk::PhysicalDeviceTextureCompressionASTCHDRFeatures::default();
+        let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut hdr);
+        unsafe {
+            self.loaded
+                .raw
+                .get_physical_device_features2(self.physical, &mut all)
+        };
+        hdr.texture_compression_astc_hdr == vk::TRUE
+    }
+
     /// What the device can do with arrays of textures, if it has the extension for them.
     fn indexing(&self) -> Option<vk::PhysicalDeviceDescriptorIndexingFeatures<'static>> {
         let name = ash::ext::descriptor_indexing::NAME;
@@ -536,6 +556,7 @@ impl Adapter {
             Features::TEXTURE_COMPRESSION_ASTC,
             supported.texture_compression_astc_ldr == vk::TRUE,
         );
+        out.set(Features::TEXTURE_COMPRESSION_ASTC_HDR, self.astc_hdr());
         out.set(
             Features::TIMESTAMP_QUERY,
             self.properties().limits.timestamp_compute_and_graphics == vk::TRUE,
@@ -679,8 +700,13 @@ impl Adapter {
         let rays = desc
             .required_features
             .contains(Features::EXPERIMENTAL_RAY_QUERY);
+        // `features` offers it only where the extension and its feature are.
+        let astc_hdr = desc
+            .required_features
+            .contains(Features::TEXTURE_COMPRESSION_ASTC_HDR);
         let wanted = [
             (c"VK_KHR_portability_subset", true),
+            (ash::ext::texture_compression_astc_hdr::NAME, astc_hdr),
             (indexing, arrays || rays),
             (ash::khr::swapchain::NAME, surfaces),
             (ash::khr::draw_indirect_count::NAME, counted),
@@ -730,6 +756,8 @@ impl Adapter {
         let mut image_robustness =
             vk::PhysicalDeviceImageRobustnessFeatures::default().robust_image_access(true);
         let mut indexing = self.indexing().filter(|_| arrays).unwrap_or_default();
+        let mut hdr = vk::PhysicalDeviceTextureCompressionASTCHDRFeatures::default()
+            .texture_compression_astc_hdr(true);
         // Everything the GPU has. Robust buffer access only where the device makes the checks
         // the shaders would otherwise make for themselves (`robust`).
         let mut features = self.supported();
@@ -747,6 +775,9 @@ impl Adapter {
         }
         if zero_by_device {
             info = info.push_next(&mut zero);
+        }
+        if astc_hdr {
+            info = info.push_next(&mut hdr);
         }
         if let Some(image_extension) = robust {
             info = info.push_next(&mut robustness2);

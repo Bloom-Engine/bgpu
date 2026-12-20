@@ -34,6 +34,9 @@ flags! {
     TEXTURE_BINDING_ARRAY = 15;
     SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING = 16;
     EXPERIMENTAL_RAY_QUERY = 17;
+    /// HDR ASTC (`AstcChannel::Hdr`): Apple6 GPUs and later (A13, M1) on Metal; on Vulkan where
+    /// the device has `VK_EXT_texture_compression_astc_hdr`. Never Direct3D 12 or the browser.
+    TEXTURE_COMPRESSION_ASTC_HDR = 18;
 }
 
 impl Default for Features {
