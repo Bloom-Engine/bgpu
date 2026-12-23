@@ -6,7 +6,7 @@
 
 use super::buffer::RawBuffer;
 use super::core::{lock, must, Core, Dropped, Kept};
-use super::recorder::{Pool, Recorded, Recorder};
+use super::recorder::{Builds, Pool, Recorded, Recorder};
 use super::texture::RawTexture;
 use super::uploads::{Staging, Zero};
 use crate::gpu::AdapterInfo;
@@ -49,6 +49,7 @@ pub struct State {
     pub zeros: Vec<Zero>,
     pub staging: Staging,
     pools: Vec<Pool>,
+    builds: Builds,
     /// The fence's value of the last submission.
     last: u64,
     running: VecDeque<Submission>,
@@ -122,7 +123,15 @@ impl std::fmt::Debug for Shared {
 
 impl State {
     pub fn pool(&mut self, core: &Core) -> Pool {
-        self.pools.pop().unwrap_or_else(|| Pool::new(core))
+        self.pools
+            .pop()
+            .unwrap_or_else(|| Pool::new(core, &self.builds))
+    }
+
+    /// A submission was made, or a poll found the GPU idle: frees the memory to build
+    /// acceleration structures in that no build needed for long.
+    fn tick(&self) {
+        drop(lock(&self.builds).tick());
     }
 
     /// Holds what the writes write into until they are submitted, and then until the GPU is
@@ -230,6 +239,8 @@ impl Shared {
             staging,
             callbacks,
         });
+        // Freed here, under the lock: the GPU is done with it.
+        state.tick();
         drop(state);
         self.collect();
         SubmissionIndex(index)
@@ -469,12 +480,21 @@ impl Drop for Shared {
         let mut state = self.state();
         state.staging.destroy();
         state.pools.clear();
+        *lock(&state.builds) = Default::default();
         drop(state);
         core.close();
     }
 }
 
 impl Device {
+    /// Buffers made to build acceleration structures in, and the bytes of those not freed.
+    #[cfg(test)]
+    pub(crate) fn build_memory(&self) -> (u64, u64) {
+        let state = self.0.state();
+        let builds = lock(&state.builds);
+        (builds.made, builds.held)
+    }
+
     pub fn features(&self) -> Features {
         self.0.features
     }
@@ -512,7 +532,12 @@ impl Device {
                 true
             }
         };
-        Ok(match (self.0.collect(), waited) {
+        let idle = self.0.collect();
+        // Programs that load and then only poll get their memory back too.
+        if idle {
+            self.0.state().tick();
+        }
+        Ok(match (idle, waited) {
             (true, _) => PollStatus::QueueEmpty,
             (false, true) => PollStatus::WaitSucceeded,
             (false, false) => PollStatus::Poll,

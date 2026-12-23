@@ -480,7 +480,7 @@ impl CommandEncoder {
         unsafe { buffer.mapped.0.cast::<u8>().write_bytes(0, bytes as usize) };
         let (written, at, address) = self.recorder().scratch(bytes);
         let list = self.recorder().commands().clone();
-        // The memory may have been a build's scratch.
+        // What wrote the memory before, if anything did, is done.
         barrier(
             &list,
             (
@@ -560,6 +560,10 @@ impl CommandEncoder {
             return false;
         }
         let core = self.recorder().core.clone();
+        // Sizes first, then one scratch buffer with a part for each, so they build side by side;
+        // past a limit, in groups that take turns in it.
+        let mut builds = Vec::with_capacity(meshes.len());
+        let mut scratch_sizes = Vec::with_capacity(meshes.len());
         for BlasBuildEntry { blas, geometry } in &meshes {
             let BlasGeometries::TriangleGeometries(of_mesh) = geometry;
             let geometries: Vec<_> = of_mesh
@@ -592,18 +596,29 @@ impl CommandEncoder {
                 true => needs.UpdateScratchDataSizeInBytes,
                 false => needs.ScratchDataSizeInBytes,
             };
-            let recorder = self.recorder();
-            // 256 bytes apart, as a build's scratch memory must be.
-            let (_, _, scratch) = recorder.scratch(scratch.max(1));
-            let to = mesh.structure.address;
-            let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
-                DestAccelerationStructureData: to,
-                Inputs: inputs,
-                SourceAccelerationStructureData: if refit { to } else { 0 },
-                ScratchAccelerationStructureData: scratch,
-            };
-            let list = recorder.commands().clone();
-            unsafe { list.BuildRaytracingAccelerationStructure(&desc, None) };
+            scratch_sizes.push(scratch);
+            builds.push((mesh.structure.address, refit, flags, geometries));
+        }
+        // 256 bytes apart, as a build's scratch memory must be.
+        let plan = crate::gpu::scratch::plan(&scratch_sizes, 256);
+        let scratch = self.recorder().build_scratch(plan.bytes.max(1));
+        for group in plan.groups {
+            if group.start > 0 {
+                // The group before is done: it used the same memory.
+                self.recorder().flush();
+            }
+            let list = self.recorder().commands().clone();
+            for i in group {
+                let (to, refit, flags, geometries) = &builds[i];
+                let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
+                    DestAccelerationStructureData: *to,
+                    // It points to the geometries, so it is made anew where they are now.
+                    Inputs: mesh_inputs(*flags, geometries),
+                    SourceAccelerationStructureData: if *refit { *to } else { 0 },
+                    ScratchAccelerationStructureData: scratch + plan.at[i],
+                };
+                unsafe { list.BuildRaytracingAccelerationStructure(&desc, None) };
+            }
         }
         true
     }
@@ -628,7 +643,7 @@ impl CommandEncoder {
         let inputs = scene_inputs(build_flags(all.flags), count, buffer.address);
         let needs = sizes(&core, &inputs);
         let recorder = self.recorder();
-        let (_, _, scratch) = recorder.scratch(needs.ScratchDataSizeInBytes.max(1));
+        let scratch = recorder.build_scratch(needs.ScratchDataSizeInBytes.max(1));
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: all.structure.address,
             Inputs: inputs,

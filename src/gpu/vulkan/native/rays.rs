@@ -556,10 +556,10 @@ impl CommandEncoder {
             geometries.push(mesh_geometries);
             ranges.push(mesh_ranges);
         }
-        // Sizes first, then one scratch buffer with a part for each, so they build side by side.
+        // Sizes first, then one scratch buffer with a part for each, so they build side by side;
+        // past a limit, in groups that take turns in it.
         let mut infos = Vec::with_capacity(meshes.len());
-        let mut parts = Vec::with_capacity(meshes.len());
-        let mut scratch_size = 0;
+        let mut scratch_sizes = Vec::with_capacity(meshes.len());
         for (entry, (geometries, ranges)) in meshes.iter().zip(geometries.iter().zip(&ranges)) {
             let mesh = &*entry.blas.0;
             let refit = mesh.refits && mesh.built.swap(true, Relaxed);
@@ -583,25 +583,27 @@ impl CommandEncoder {
                 true => sizes.update_scratch_size,
                 false => sizes.build_scratch_size,
             };
-            parts.push(scratch_size);
-            scratch_size += size.next_multiple_of(alignment);
+            scratch_sizes.push(size);
             infos.push(info);
         }
-        let scratch = Scratch::new(&core, scratch_size);
-        for (info, at) in infos.iter_mut().zip(parts) {
+        let plan = crate::gpu::scratch::plan(&scratch_sizes, alignment);
+        let scratch = Scratch::new(&core, plan.bytes);
+        for (info, at) in infos.iter_mut().zip(plan.at) {
             *info = info.scratch_data(vk::DeviceOrHostAddressKHR {
                 device_address: scratch.address + at,
             });
         }
         let ranges: Vec<&[_]> = ranges.iter().map(Vec::as_slice).collect();
-        let recorder = self.recorder();
-        // What wrote the vertices is done first.
-        let commands = recorder.flush();
         let rays = core.rays.as_ref().expect("gpu: ray queries");
-        unsafe {
-            rays.structures
-                .cmd_build_acceleration_structures(commands, &infos, &ranges)
-        };
+        for group in plan.groups {
+            // What wrote the vertices is done first, and the group before, in the same memory.
+            let commands = self.recorder().flush();
+            let (infos, ranges) = (&infos[group.clone()], &ranges[group]);
+            unsafe {
+                rays.structures
+                    .cmd_build_acceleration_structures(commands, infos, ranges)
+            };
+        }
     }
 
     /// The scene from the instances set now. Those set are packed in their order: a query's

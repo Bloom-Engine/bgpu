@@ -22,6 +22,7 @@
 
 use super::buffer::{Heap, RawBuffer};
 use super::core::{lock, must, Com, Core};
+use crate::gpu::scratch::{Idle, Piece};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -300,10 +301,17 @@ pub struct Pool {
     scratch: Option<RawBuffer>,
     written: u64,
     retired: Vec<RawBuffer>,
+    /// What this recording's acceleration structures are built in: back to `builds`, the
+    /// device's, when the pool is used again.
+    lent: Vec<Piece<RawBuffer>>,
+    builds: Builds,
 }
 
+/// Memory to build acceleration structures in that no recording uses (`gpu/scratch.rs`).
+pub type Builds = Arc<Mutex<Idle<RawBuffer>>>;
+
 impl Pool {
-    pub fn new(core: &Core) -> Self {
+    pub fn new(core: &Core, builds: &Builds) -> Self {
         let allocator = || {
             let made = unsafe {
                 core.raw
@@ -319,6 +327,8 @@ impl Pool {
             scratch: None,
             written: 0,
             retired: Vec::new(),
+            lent: Vec::new(),
+            builds: builds.clone(),
         }
     }
 
@@ -361,6 +371,10 @@ impl Pool {
         self.used = 0;
         self.written = 0;
         self.retired.clear();
+        let mut builds = lock(&self.builds);
+        for piece in self.lent.drain(..) {
+            drop(builds.give(piece));
+        }
     }
 }
 
@@ -656,6 +670,24 @@ impl Recorder {
         let at = pool.written;
         pool.written = (at + bytes).next_multiple_of(256);
         (scratch.raw.clone(), at, scratch.address + at)
+    }
+
+    /// The address of `bytes` of memory to build acceleration structures in, until the pool is
+    /// used again: a buffer of its own, for a load's builds need far more than all else and
+    /// give it back.
+    pub fn build_scratch(&mut self, bytes: u64) -> u64 {
+        let pool = &mut self.pool;
+        let found = lock(&pool.builds).take(bytes);
+        let piece = found.unwrap_or_else(|too_small| {
+            drop(too_small);
+            // A little more, so that a scene that grows does not make a new one every frame.
+            let size = (bytes + (bytes / 4).min(4 << 20)).next_multiple_of(64 << 10);
+            let made = RawBuffer::new(&self.core, size, Heap::Device, true);
+            lock(&pool.builds).made(made, size)
+        });
+        let address = piece.buffer.address;
+        pool.lent.push(piece);
+        address
     }
 
     /// The render pass has ended and `require` was called for all it used.

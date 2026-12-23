@@ -91,11 +91,15 @@ mod vertex_format_tests;
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
 mod bind_group_life_tests;
 #[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
+mod scratch_tests;
+#[cfg(all(test, not(target_arch = "wasm32"), not(bloom_external)))]
 mod validation_tests;
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.
 mod compaction;
 mod cooked;
+#[cfg(any(bloom_metal, bloom_vulkan, bloom_d3d12))]
+mod scratch;
 
 // Packs of cooked shaders made offline: the API over `cooked` (RFC 0004, section 4).
 pub mod cook;

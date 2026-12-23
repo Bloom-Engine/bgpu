@@ -240,6 +240,7 @@ impl Shared {
             callbacks,
         });
         drop(state);
+        self.builds.tick();
         self.collect();
         SubmissionIndex(index)
     }
@@ -479,7 +480,12 @@ impl Device {
                 true
             }
         };
-        Ok(match (self.0.collect(), waited) {
+        let idle = self.0.collect();
+        // Programs that load and then only poll get their memory back too.
+        if idle {
+            self.0.builds.tick();
+        }
+        Ok(match (idle, waited) {
             (true, _) => PollStatus::QueueEmpty,
             (false, true) => PollStatus::WaitSucceeded,
             (false, false) => PollStatus::Poll,
