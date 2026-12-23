@@ -94,6 +94,7 @@ mod bind_group_life_tests;
 mod validation_tests;
 
 // Shaders cooked before the game runs, for every backend of Bloom's own.
+mod compaction;
 mod cooked;
 
 // Packs of cooked shaders made offline: the API over `cooked` (RFC 0004, section 4).
@@ -260,6 +261,7 @@ pub fn use_bundled_shader_pack(options: &CookedShaders) -> Option<usize> {
     }
     used
 }
+pub use compaction::CompactBlasError;
 #[cfg(all(bloom_d3d12, not(bloom_external)))]
 pub use d3d12::native::*;
 #[cfg(bloom_external)]

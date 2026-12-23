@@ -1,13 +1,14 @@
 //! Acceleration structures for ray queries.
 
 use super::{CommandEncoder, Device};
+use crate::gpu::compaction::{Pending, State};
 use crate::gpu::metal::{self, convert, AccelerationStructure, Kept, Scene};
-use crate::gpu::Label;
 use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
     BlasTriangleGeometrySizeDescriptor, ComputePassTimestampWrites, IndexFormat,
 };
+use crate::gpu::{CompactBlasError, Label};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSArray;
@@ -25,6 +26,21 @@ struct Mesh {
     flags: AccelerationStructureFlags,
     refits: bool,
     built: AtomicBool,
+    compaction: State,
+}
+
+impl Blas {
+    /// The bytes the structure takes on the GPU.
+    pub fn size(&self) -> u64 {
+        MTLAllocation::allocatedSize(&**self.0.raw) as u64
+    }
+
+    /// What the structure would take compacted (`CommandEncoder::compact_blas`), once the GPU is
+    /// known to be done with its last build: `None` before, and for a structure that cannot be
+    /// compacted. Never waits; the answer changes in `Device::poll` and at submissions.
+    pub fn compacted_size(&self) -> Option<u64> {
+        self.0.compaction.size().ok()
+    }
 }
 
 /// The scene: instances of meshes.
@@ -326,6 +342,23 @@ impl Drop for Lent {
     }
 }
 
+/// The compacted sizes of meshes built by one command buffer, 8 bytes each in `lent`. Dropped when
+/// that command buffer has finished, or was given up: the meshes are told then.
+struct Sizes {
+    of: Vec<Pending>,
+    lent: Lent,
+}
+
+impl Drop for Sizes {
+    fn drop(&mut self) {
+        let at = self.lent.buffer.contents().as_ptr().cast::<u64>();
+        for (i, pending) in self.of.iter().enumerate() {
+            // Shared memory with 8 bytes for each, zeroed before the GPU wrote it.
+            pending.give(unsafe { at.add(i).read() });
+        }
+    }
+}
+
 impl Device {
     fn counted(&self, raw: AccelerationStructure) -> Kept<AccelerationStructure> {
         let bytes = MTLAllocation::allocatedSize(&*raw);
@@ -388,6 +421,7 @@ impl Device {
                         .flags
                         .contains(AccelerationStructureFlags::ALLOW_UPDATE),
                 built: AtomicBool::new(false),
+                compaction: State::new(desc.flags),
             }))
         })
     }
@@ -514,6 +548,7 @@ impl CommandEncoder {
         let zeros = self.shared().zeros.clone();
         let mut scratch_size = 0;
         let mut builds = Vec::with_capacity(meshes.len());
+        let mut sizes_of = Vec::new();
         for BlasBuildEntry { blas, geometry } in &meshes {
             let BlasGeometries::TriangleGeometries(geometries) = geometry;
             let geometries: Vec<_> = geometries
@@ -532,6 +567,7 @@ impl CommandEncoder {
                 })
                 .collect();
             let mesh = &*blas.0;
+            sizes_of.extend(mesh.compaction.build().map(|pending| (mesh, pending)));
             let descriptor = mesh_descriptor(&geometries, mesh.flags);
             let sizes = self
                 .shared()
@@ -577,6 +613,75 @@ impl CommandEncoder {
             }
         }
         encoder.endEncoding();
+        self.compacted_sizes(sizes_of);
+    }
+
+    /// Asks for the compacted sizes of meshes just built, in an encoder of its own: Metal's hazard
+    /// tracking puts it after the builds.
+    fn compacted_sizes(&mut self, meshes: Vec<(&Mesh, Pending)>) {
+        if meshes.is_empty() {
+            return;
+        }
+        let home = self.shared().builds.clone();
+        let bytes = meshes.len() * 8;
+        let buffer = home.take(&self.shared().raw, bytes, true);
+        unsafe {
+            buffer
+                .contents()
+                .as_ptr()
+                .cast::<u8>()
+                .write_bytes(0, bytes)
+        };
+        let encoder = self.build_encoder(None, None, None);
+        for (i, (mesh, _)) in meshes.iter().enumerate() {
+            unsafe {
+                encoder.writeCompactedAccelerationStructureSize_toBuffer_offset_sizeDataType(
+                    &mesh.raw,
+                    &buffer,
+                    i * 8,
+                    MTLDataType::ULong,
+                )
+            };
+        }
+        encoder.endEncoding();
+        self.keep(Sizes {
+            of: meshes.into_iter().map(|(_, pending)| pending).collect(),
+            lent: Lent {
+                buffer,
+                home,
+                shared: true,
+            },
+        });
+    }
+
+    /// A compacted copy of `blas`, to put in its place; `blas` stays as it is. For a structure made
+    /// with `ALLOW_COMPACTION` and without `ALLOW_UPDATE`, once `Blas::compacted_size` is known.
+    ///
+    /// The copy is there for what is recorded after this in this encoder, and in what is submitted
+    /// after it. Instances name a mesh by its address: set them again with the copy
+    /// (`Tlas::set`) and build the scene before it is next traced. `blas` is freed when its last
+    /// handle is dropped (instances hold one) and the GPU is done. The copy cannot be built into.
+    pub fn compact_blas(&mut self, blas: &Blas) -> Result<Blas, CompactBlasError> {
+        let bytes = blas.0.compaction.size()?;
+        objc2::rc::autoreleasepool(|_| {
+            let device = Device(self.shared().clone());
+            let to = device
+                .0
+                .raw
+                .newAccelerationStructureWithSize(bytes as usize);
+            let to = to.expect("gpu: memory for a compacted acceleration structure");
+            to.setLabel(blas.0.raw.label().as_deref());
+            let encoder = self.build_encoder(None, None, None);
+            encoder.copyAndCompactAccelerationStructure_toAccelerationStructure(&blas.0.raw, &to);
+            encoder.endEncoding();
+            Ok(Blas(Arc::new(Mesh {
+                raw: device.counted(to.into()),
+                flags: blas.0.flags,
+                refits: false,
+                built: AtomicBool::new(true),
+                compaction: State::compacted(),
+            })))
+        })
     }
 
     /// In an encoder of its own: the scene's dependence on the meshes goes through

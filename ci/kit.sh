@@ -231,7 +231,7 @@ esac
 # queries and refits, a second device, indirect draws, the platform upscaler.
 row api.log "bgpu's API tests on $target" \
   cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
-  --test ray_query_trace --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
+  --test ray_query_trace --test blas_compaction --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
 pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. (ok)?)?golden: ([0-9]+) pictures$/\3/p' "$out/api.log" | head -1)"
 [ -n "$pictures" ] || nothing "the golden pictures did not run"
 judged="$(grep -cE "${after_test}golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"
@@ -244,6 +244,8 @@ if [ "$rays_required" = 1 ]; then
   need api.log "^device negotiation: ray queries" "ray queries were not negotiated"
   need api.log "^refit ordering, residency sets" "the refit ordering did not run"
   need api.log "^refit ordering, no residency sets" "the refit ordering without residency sets did not run"
+  need api.log "^blas compaction: ok \(" "no mesh was compacted"
+  need api.log "^blas compaction, refusals: ok$" "the refusals of compaction were not checked"
   if grep -E "ray query trace: skipped|skip: .*(cannot trace rays|offers no ray queries)" "$out/api.log"; then
     nothing "an API test skipped for want of ray queries, and BGPU_REQUIRE_RAY_QUERY=1 (above)"
   fi
@@ -268,7 +270,7 @@ if [ "$target" = metal ]; then
 fi
 
 {
-  grep -hE "^adapter:|^golden: |^indirect first instance: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^second_device adapter|^platform upscaler limits|^skip:" \
+  grep -hE "^adapter:|^golden: |^indirect first instance: |^device negotiation: ray|^refit ordering|^ray query trace: [^\[]|^blas compaction|^second_device adapter|^platform upscaler limits|^skip:" \
     "$out"/api.log | sort -u
   # -o: with --nocapture a library test's skip line can follow "test <name> ... " on its line.
   grep -ohE "skip: .*" "$out"/library.log | sort -u
