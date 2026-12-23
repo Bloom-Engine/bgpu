@@ -3,6 +3,7 @@
 use super::{CommandEncoder, Device};
 use crate::gpu::compaction::{Pending, State};
 use crate::gpu::metal::{self, convert, AccelerationStructure, Kept, Scene};
+use crate::gpu::scratch::{Idle, Piece};
 use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
@@ -275,69 +276,84 @@ mod usage_tests {
 /// Memory to build acceleration structures in, kept between builds (issue 375): a scratch or
 /// instance buffer goes back here when the command buffer that used it has finished (the
 /// encoder keeps it until then), and the next build takes the smallest one that is big enough
-/// instead of making a new buffer every frame.
+/// instead of making a new buffer every frame. What no build needs any more is freed
+/// (`scratch.rs`).
 #[derive(Default)]
 pub struct BuildMemory {
-    private: Mutex<Vec<metal::Buffer>>,
-    shared: Mutex<Vec<metal::Buffer>>,
+    private: Mutex<Idle<metal::Buffer>>,
+    shared: Mutex<Idle<metal::Buffer>>,
 }
 
-/// Buffers of each kind kept when none is in use; past this the smallest goes.
-const KEPT: usize = 8;
-
 impl BuildMemory {
-    fn list(&self, shared: bool) -> std::sync::MutexGuard<'_, Vec<metal::Buffer>> {
-        let list = if shared { &self.shared } else { &self.private };
-        list.lock().unwrap_or_else(|e| e.into_inner())
+    fn idle(&self, shared: bool) -> std::sync::MutexGuard<'_, Idle<metal::Buffer>> {
+        let idle = if shared { &self.shared } else { &self.private };
+        idle.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A buffer of at least `size` bytes: a kept one, or a new one a quarter bigger (rounded to
-    /// 64 KiB), so a scene that grows a little does not make a new one every frame.
-    fn take(&self, device: &metal::Device, size: usize, shared: bool) -> metal::Buffer {
-        let size = size.max(16);
-        {
-            let mut list = self.list(shared);
-            let fits = list
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| b.length() >= size)
-                .min_by_key(|(_, b)| b.length())
-                .map(|(i, _)| i);
-            if let Some(i) = fits {
-                return list.swap_remove(i);
-            }
+    /// A submission was made, or a poll found the GPU idle: frees what was not needed for long.
+    pub fn tick(&self) {
+        for shared in [false, true] {
+            // Freed without the lock.
+            let old = self.idle(shared).tick();
+            drop(old);
         }
-        let size = (size + size / 4).next_multiple_of(64 << 10);
-        crate::gpu::totals::count_builds(|b| {
-            b.buffers_made += 1;
-            b.bytes_made += size as u64;
+    }
+
+    /// A buffer of at least `size` bytes: a kept one, or a new one a quarter bigger, by 4 MiB at
+    /// most (rounded to 64 KiB), so a scene that grows a little does not make a new one every
+    /// frame.
+    fn lend(self: &Arc<Self>, device: &metal::Device, size: usize, shared: bool) -> Lent {
+        let size = size.max(16);
+        let found = self.idle(shared).take(size as u64);
+        let piece = found.unwrap_or_else(|too_small| {
+            drop(too_small);
+            let size = (size + (size / 4).min(4 << 20)).next_multiple_of(64 << 10);
+            crate::gpu::totals::count_builds(|b| {
+                b.buffers_made += 1;
+                b.bytes_made += size as u64;
+            });
+            let options = if shared {
+                MTLResourceOptions::StorageModeShared
+            } else {
+                MTLResourceOptions::StorageModePrivate
+            };
+            let buffer = device.newBufferWithLength_options(size, options);
+            let buffer = buffer.expect("gpu: memory to build in").into();
+            self.idle(shared).made(buffer, size as u64)
         });
-        let options = if shared {
-            MTLResourceOptions::StorageModeShared
-        } else {
-            MTLResourceOptions::StorageModePrivate
-        };
-        let buffer = device.newBufferWithLength_options(size, options);
-        buffer.expect("gpu: memory to build in").into()
+        Lent {
+            piece: Some(piece),
+            home: self.clone(),
+            shared,
+        }
     }
 }
 
 /// A build buffer lent to one command buffer: back to its `BuildMemory` when dropped, which is
-/// when that command buffer has finished.
+/// when that command buffer has finished, or was given up.
 struct Lent {
-    buffer: metal::Buffer,
+    /// None only while dropped.
+    piece: Option<Piece<metal::Buffer>>,
     home: Arc<BuildMemory>,
     shared: bool,
 }
 
+impl Lent {
+    fn buffer(&self) -> &metal::Buffer {
+        &self
+            .piece
+            .as_ref()
+            .expect("only empty while dropped")
+            .buffer
+    }
+}
+
 impl Drop for Lent {
     fn drop(&mut self) {
-        let mut list = self.home.list(self.shared);
-        list.push(self.buffer.clone());
-        if list.len() > KEPT {
-            if let Some(i) = (0..list.len()).min_by_key(|&i| list[i].length()) {
-                list.swap_remove(i);
-            }
+        if let Some(piece) = self.piece.take() {
+            // Freed without the lock.
+            let too_many = self.home.idle(self.shared).give(piece);
+            drop(too_many);
         }
     }
 }
@@ -351,7 +367,7 @@ struct Sizes {
 
 impl Drop for Sizes {
     fn drop(&mut self) {
-        let at = self.lent.buffer.contents().as_ptr().cast::<u64>();
+        let at = self.lent.buffer().contents().as_ptr().cast::<u64>();
         for (i, pending) in self.of.iter().enumerate() {
             // Shared memory with 8 bytes for each, zeroed before the GPU wrote it.
             pending.give(unsafe { at.add(i).read() });
@@ -360,6 +376,14 @@ impl Drop for Sizes {
 }
 
 impl Device {
+    /// Buffers made to build in, and the bytes of those not freed.
+    #[cfg(test)]
+    pub(crate) fn build_memory(&self) -> (u64, u64) {
+        let builds = &self.0.builds;
+        let (private, shared) = (builds.idle(false), builds.idle(true));
+        (private.made + shared.made, private.held + shared.held)
+    }
+
     fn counted(&self, raw: AccelerationStructure) -> Kept<AccelerationStructure> {
         let bytes = MTLAllocation::allocatedSize(&*raw);
         let mut with = self.0.count(
@@ -501,13 +525,9 @@ impl CommandEncoder {
     /// A build buffer from the device's `BuildMemory`, kept by this encoder until its command
     /// buffer has finished and given back then.
     fn lend(&mut self, size: usize, shared: bool) -> metal::Buffer {
-        let home = self.shared().builds.clone();
-        let buffer = home.take(&self.shared().raw, size, shared);
-        self.keep(Lent {
-            buffer: buffer.clone(),
-            home,
-            shared,
-        });
+        let lent = self.shared().builds.lend(&self.shared().raw, size, shared);
+        let buffer = lent.buffer().clone();
+        self.keep(lent);
         buffer
     }
 
@@ -546,7 +566,7 @@ impl CommandEncoder {
             return;
         }
         let zeros = self.shared().zeros.clone();
-        let mut scratch_size = 0;
+        let mut scratch_sizes = Vec::with_capacity(meshes.len());
         let mut builds = Vec::with_capacity(meshes.len());
         let mut sizes_of = Vec::new();
         for BlasBuildEntry { blas, geometry } in &meshes {
@@ -586,33 +606,40 @@ impl CommandEncoder {
                     b.meshes_built += 1;
                 }
             });
-            builds.push((mesh, descriptor, refit, scratch_size));
-            scratch_size += size.next_multiple_of(256);
+            builds.push((mesh, descriptor, refit));
+            scratch_sizes.push(size as u64);
         }
-        // A part for each, so they can be built side by side.
-        let scratch = self.lend(scratch_size, false);
-        let encoder = self.build_encoder(begin.map(|b| b.0), begin.and_then(|b| b.1), None);
-        for (mesh, descriptor, refit, at) in builds {
-            if refit {
-                unsafe {
-                    encoder.refitAccelerationStructure_descriptor_destination_scratchBuffer_scratchBufferOffset(
-                        &mesh.raw,
-                        &descriptor,
-                        Some(&mesh.raw),
-                        Some(&scratch),
-                        at,
-                    )
-                };
-            } else {
-                encoder.buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
-                    &mesh.raw,
-                    &descriptor,
-                    &scratch,
-                    at,
-                );
+        // A part for each, so they can be built side by side; past a limit, in groups that take
+        // turns in the same memory. Each group has an encoder of its own: Metal's hazard tracking
+        // puts it after the one before, which wrote the same scratch buffer.
+        let plan = crate::gpu::scratch::plan(&scratch_sizes, 256);
+        let scratch = self.lend(plan.bytes as usize, false);
+        let samples = begin.map(|b| b.0);
+        let mut start = begin.and_then(|b| b.1);
+        for group in plan.groups {
+            let encoder = self.build_encoder(samples, start.take(), None);
+            for i in group {
+                let (mesh, descriptor, refit) = &builds[i];
+                let at = plan.at[i] as usize;
+                if *refit {
+                    unsafe {
+                        encoder.refitAccelerationStructure_descriptor_destination_scratchBuffer_scratchBufferOffset(
+                            &mesh.raw,
+                            descriptor,
+                            Some(&mesh.raw),
+                            Some(&scratch),
+                            at,
+                        )
+                    };
+                } else {
+                    encoder
+                        .buildAccelerationStructure_descriptor_scratchBuffer_scratchBufferOffset(
+                            &mesh.raw, descriptor, &scratch, at,
+                        );
+                }
             }
+            encoder.endEncoding();
         }
-        encoder.endEncoding();
         self.compacted_sizes(sizes_of);
     }
 
@@ -622,9 +649,9 @@ impl CommandEncoder {
         if meshes.is_empty() {
             return;
         }
-        let home = self.shared().builds.clone();
         let bytes = meshes.len() * 8;
-        let buffer = home.take(&self.shared().raw, bytes, true);
+        let lent = self.shared().builds.lend(&self.shared().raw, bytes, true);
+        let buffer = lent.buffer();
         unsafe {
             buffer
                 .contents()
@@ -637,7 +664,7 @@ impl CommandEncoder {
             unsafe {
                 encoder.writeCompactedAccelerationStructureSize_toBuffer_offset_sizeDataType(
                     &mesh.raw,
-                    &buffer,
+                    buffer,
                     i * 8,
                     MTLDataType::ULong,
                 )
@@ -646,11 +673,7 @@ impl CommandEncoder {
         encoder.endEncoding();
         self.keep(Sizes {
             of: meshes.into_iter().map(|(_, pending)| pending).collect(),
-            lent: Lent {
-                buffer,
-                home,
-                shared: true,
-            },
+            lent,
         });
     }
 

@@ -222,6 +222,9 @@ rays_required=0
 if [ "$rays_required" = 1 ] && grep -E "skip: .*(cannot trace rays|offers no ray queries)" "$out/library.log"; then
   nothing "a library test skipped for want of ray queries, and BGPU_REQUIRE_RAY_QUERY=1 (above)"
 fi
+if [ "$rays_required" = 1 ]; then
+  need library.log "^build scratch, groups: ok" "meshes built in groups were not traced"
+fi
 # The layer on, but not silent: the validation and format tests misuse the API on purpose.
 case "$target" in
   lavapipe-*) need library.log "bloom vulkan: validation layer on" "the library tests ran without the validation layer" ;;

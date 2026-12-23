@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The memory acceleration structures are built in is given back, and a load uses less of it.**
+  Metal kept up to eight such buffers of any size for good, and Direct3D 12 one with each command
+  pool, grown by doubling: after a load of a million triangles a frame, hundreds of megabytes
+  stayed. A buffer over 1 MiB that no build has needed for 120 submissions (or polls that find the
+  GPU idle) is now freed, also while small builds use it for want of a smaller one; refits of the
+  same meshes every frame still make no buffer. And the meshes of one
+  `build_acceleration_structures` call whose scratch memory would pass 256 MiB together (or the
+  largest mesh's, if that is more) build in groups, one after another in the same memory: Metal,
+  Vulkan and Direct3D 12. Vulkan kept nothing and still does not.
 - **A mesh's acceleration structure can be compacted.** Made with
   `AccelerationStructureFlags::ALLOW_COMPACTION` (and without `ALLOW_UPDATE`), it knows its compacted
   size once the GPU is done with its build: `Blas::compacted_size`, which never waits.
