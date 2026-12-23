@@ -9,11 +9,12 @@
 use super::buffer::RawBuffer;
 use super::core::{Core, Kept};
 use super::{CommandEncoder, Device};
+use crate::gpu::compaction::{Pending, State};
 use crate::gpu::vulkan::convert;
 use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometrySizeDescriptor, IndexFormat,
+    BlasTriangleGeometrySizeDescriptor, CompactBlasError, IndexFormat,
 };
 use ash::vk;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -26,6 +27,7 @@ struct Structure {
     raw: vk::AccelerationStructureKHR,
     /// What instances name a mesh by.
     address: vk::DeviceAddress,
+    size: u64,
     _buffer: RawBuffer,
 }
 
@@ -66,6 +68,7 @@ impl Structure {
             core: core.clone(),
             raw,
             address,
+            size,
             _buffer: buffer,
         }
     }
@@ -82,6 +85,42 @@ struct Mesh {
     /// Built again in place when it has been built once.
     refits: bool,
     built: AtomicBool,
+    compaction: State,
+}
+
+impl Blas {
+    /// The bytes the structure takes on the GPU.
+    pub fn size(&self) -> u64 {
+        self.0.structure.size
+    }
+
+    /// What the structure would take compacted (`CommandEncoder::compact_blas`), once the GPU is
+    /// known to be done with its last build: `None` before, and for a structure that cannot be
+    /// compacted. Never waits; the answer changes in `Device::poll` and at submissions.
+    pub fn compacted_size(&self) -> Option<u64> {
+        self.0.compaction.size().ok()
+    }
+}
+
+/// The compacted sizes of meshes built by one encoder: the query pool the GPU puts them in, and
+/// the buffer it copies them to, 8 bytes each. On the core's list from the start, so dropped when
+/// the submission is done or the encoder was given up: the meshes are told then.
+struct Sizes {
+    core: Arc<Core>,
+    pool: vk::QueryPool,
+    buffer: RawBuffer,
+    of: Vec<Pending>,
+}
+
+impl Drop for Sizes {
+    fn drop(&mut self) {
+        let at = self.buffer.allocation.mapped.cast::<u64>();
+        for (i, pending) in self.of.iter().enumerate() {
+            // Mapped memory with 8 bytes for each, zeroed before the GPU wrote it.
+            pending.give(unsafe { at.add(i).read_unaligned() });
+        }
+        unsafe { self.core.raw.destroy_query_pool(self.pool, None) };
+    }
 }
 
 /// The scene: instances of meshes.
@@ -293,6 +332,7 @@ impl Device {
                     .flags
                     .contains(AccelerationStructureFlags::ALLOW_UPDATE),
             built: AtomicBool::new(false),
+            compaction: State::new(desc.flags),
         };
         Blas(Kept::new(core, mesh))
     }
@@ -370,7 +410,15 @@ impl CommandEncoder {
                 t.end_of_pass_write_index,
             )
         });
-        self.build_meshes(meshes.into_iter().collect());
+        let meshes: Vec<_> = meshes.into_iter().collect();
+        let sizes: Vec<_> = meshes
+            .iter()
+            .filter_map(|entry| {
+                let mesh = &*entry.blas.0;
+                Some((mesh.structure.raw, mesh.compaction.build()?))
+            })
+            .collect();
+        self.build_meshes(meshes);
         self.build_scene(scene);
         // What follows reads the scene.
         let commands = self.recorder().flush();
@@ -378,6 +426,97 @@ impl CommandEncoder {
             let core = self.recorder().core.clone();
             super::commands::stamp(&core, commands, pool, index);
         }
+        self.compacted_sizes(sizes);
+    }
+
+    /// Asks for the compacted sizes of meshes built before the last barrier.
+    fn compacted_sizes(&mut self, meshes: Vec<(vk::AccelerationStructureKHR, Pending)>) {
+        if meshes.is_empty() {
+            return;
+        }
+        let (structures, of): (Vec<_>, Vec<_>) = meshes.into_iter().unzip();
+        let core = self.recorder().core.clone();
+        let count = structures.len() as u32;
+        let bytes = u64::from(count) * 8;
+        let ty = vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
+        let info = vk::QueryPoolCreateInfo::default()
+            .query_type(ty)
+            .query_count(count);
+        let pool = unsafe { core.raw.create_query_pool(&info, None) };
+        let pool = pool.expect("gpu: queries of compacted sizes");
+        let buffer = RawBuffer::new(&core, bytes, vk::BufferUsageFlags::TRANSFER_DST, true);
+        unsafe { buffer.allocation.mapped.write_bytes(0, bytes as usize) };
+        let commands = self.recorder().flush();
+        let rays = core.rays.as_ref().expect("gpu: ray queries");
+        let copied = [vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::HOST_READ)];
+        unsafe {
+            core.raw.cmd_reset_query_pool(commands, pool, 0, count);
+            rays.structures
+                .cmd_write_acceleration_structures_properties(commands, &structures, ty, pool, 0);
+            core.raw.cmd_copy_query_pool_results(
+                commands,
+                pool,
+                0,
+                count,
+                buffer.raw,
+                0,
+                8,
+                vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+            );
+            core.raw.cmd_pipeline_barrier(
+                commands,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &copied,
+                &[],
+                &[],
+            );
+        }
+        let sizes = Sizes {
+            core: core.clone(),
+            pool,
+            buffer,
+            of,
+        };
+        drop(Kept::new(&core, sizes));
+    }
+
+    /// A compacted copy of `blas`, to put in its place; `blas` stays as it is. For a structure made
+    /// with `ALLOW_COMPACTION` and without `ALLOW_UPDATE`, once `Blas::compacted_size` is known.
+    ///
+    /// The copy is there for what is recorded after this in this encoder, and in what is submitted
+    /// after it. Instances name a mesh by its address: set them again with the copy
+    /// (`Tlas::set`) and build the scene before it is next traced. `blas` is freed when its last
+    /// handle is dropped (instances hold one) and the GPU is done. The copy cannot be built into.
+    pub fn compact_blas(&mut self, blas: &Blas) -> Result<Blas, CompactBlasError> {
+        let from = &*blas.0;
+        let bytes = from.compaction.size()?;
+        let core = self.recorder().core.clone();
+        let ty = vk::AccelerationStructureTypeKHR::BOTTOM_LEVEL;
+        let to = Structure::new(&core, ty, bytes, Some("compacted"));
+        let info = vk::CopyAccelerationStructureInfoKHR::default()
+            .src(from.structure.raw)
+            .dst(to.raw)
+            .mode(vk::CopyAccelerationStructureModeKHR::COMPACT);
+        let commands = self.recorder().flush();
+        let rays = core.rays.as_ref().expect("gpu: ray queries");
+        unsafe {
+            rays.structures
+                .cmd_copy_acceleration_structure(commands, &info)
+        };
+        // What follows reads the copy.
+        self.recorder().flush();
+        let mesh = Mesh {
+            structure: to,
+            flags: from.flags,
+            refits: false,
+            built: AtomicBool::new(true),
+            compaction: State::compacted(),
+        };
+        Ok(Blas(Kept::new(&core, mesh)))
     }
 
     fn build_meshes(&mut self, meshes: Vec<BlasBuildEntry<'_>>) {

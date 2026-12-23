@@ -421,6 +421,9 @@ mod command_encoder {
     ) {
         encoder.build_acceleration_structures_timed(meshes, scene, timestamp_writes)
     }
+    fn compact_blas(encoder: &mut CommandEncoder, blas: &Blas) -> Result<Blas, CompactBlasError> {
+        encoder.compact_blas(blas)
+    }
     fn push_debug_group(encoder: &mut CommandEncoder, label: &str) {
         encoder.push_debug_group(label)
     }
@@ -563,6 +566,16 @@ mod surface_texture {
     use super::*;
     fn present(texture: SurfaceTexture) {
         texture.present()
+    }
+}
+
+mod blas {
+    use super::*;
+    fn size(blas: &Blas) -> u64 {
+        blas.size()
+    }
+    fn compacted_size(blas: &Blas) -> Option<u64> {
+        blas.compacted_size()
     }
 }
 

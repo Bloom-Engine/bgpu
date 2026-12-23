@@ -11,6 +11,16 @@ pub struct Tlas(());
 #[derive(Clone, Debug)]
 pub struct TlasInstance(());
 
+impl Blas {
+    pub fn size(&self) -> u64 {
+        unreachable!("the browser's device offers no ray queries")
+    }
+
+    pub fn compacted_size(&self) -> Option<u64> {
+        unreachable!("the browser's device offers no ray queries")
+    }
+}
+
 impl TlasInstance {
     pub fn new(_: &Blas, _transform: [f32; 12], _custom_data: u32, _mask: u8) -> Self {
         Self(())
@@ -45,6 +55,10 @@ impl Device {
 }
 
 impl CommandEncoder {
+    pub fn compact_blas(&mut self, _: &Blas) -> Result<Blas, crate::gpu::CompactBlasError> {
+        unreachable!("the browser's device offers no ray queries")
+    }
+
     pub fn build_acceleration_structures<'a>(
         &mut self,
         _: impl IntoIterator<Item = BlasBuildEntry<'a>>,

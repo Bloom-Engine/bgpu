@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A mesh's acceleration structure can be compacted.** Made with
+  `AccelerationStructureFlags::ALLOW_COMPACTION` (and without `ALLOW_UPDATE`), it knows its compacted
+  size once the GPU is done with its build: `Blas::compacted_size`, which never waits.
+  `CommandEncoder::compact_blas` then makes a smaller copy to put in its place; the scenes that name
+  the old one are given the copy and built again. `Blas::size` says what a structure takes. Metal,
+  Vulkan and Direct3D 12; without the flag nothing changes, except that Metal now does something for
+  a structure that had it. A backend of your own needs the three methods.
 - **HDR ASTC has a feature of its own: `Features::TEXTURE_COMPRESSION_ASTC_HDR`.** Metal reports it
   on Apple6 GPUs and later (A13, M1), the family that makes `AstcChannel::Hdr` textures; Vulkan
   where the device has `VK_EXT_texture_compression_astc_hdr` and its feature, which a device asked

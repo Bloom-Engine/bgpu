@@ -12,10 +12,11 @@ use super::buffer::{heap_properties, resource_desc, Heap, RawBuffer};
 use super::convert;
 use super::core::{must, Com, Core, Kept};
 use super::{CommandEncoder, Device};
+use crate::gpu::compaction::{Pending, State};
 use crate::gpu::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureUpdateMode, BlasGeometries, BlasGeometrySizeDescriptors,
-    BlasTriangleGeometrySizeDescriptor, IndexFormat,
+    BlasTriangleGeometrySizeDescriptor, CompactBlasError, IndexFormat,
 };
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -96,6 +97,39 @@ struct Mesh {
     /// Built again in place when it has been built once.
     refits: bool,
     built: AtomicBool,
+    compaction: State,
+}
+
+impl Blas {
+    /// The bytes the structure takes on the GPU.
+    pub fn size(&self) -> u64 {
+        self.0.structure.size
+    }
+
+    /// What the structure would take compacted (`CommandEncoder::compact_blas`), once the GPU is
+    /// known to be done with its last build: `None` before, and for a structure that cannot be
+    /// compacted. Never waits; the answer changes in `Device::poll` and at submissions.
+    pub fn compacted_size(&self) -> Option<u64> {
+        self.0.compaction.size().ok()
+    }
+}
+
+/// The compacted sizes of meshes built by one encoder, 8 bytes each in readback memory. On the
+/// core's list from the start, so dropped when the submission is done or the encoder was given
+/// up: the meshes are told then.
+struct Sizes {
+    buffer: RawBuffer,
+    of: Vec<Pending>,
+}
+
+impl Drop for Sizes {
+    fn drop(&mut self) {
+        let at = self.buffer.mapped.0.cast::<u64>();
+        for (i, pending) in self.of.iter().enumerate() {
+            // Mapped memory with 8 bytes for each, zeroed before the GPU wrote it.
+            pending.give(unsafe { at.add(i).read_unaligned() });
+        }
+    }
 }
 
 /// The scene: instances of meshes.
@@ -322,6 +356,7 @@ impl Device {
                     .flags
                     .contains(AccelerationStructureFlags::ALLOW_UPDATE),
             built: AtomicBool::new(false),
+            compaction: State::new(desc.flags),
         };
         Blas(Kept::new(core, mesh))
     }
@@ -341,11 +376,30 @@ impl Device {
 
 /// One barrier for all memory, from building structures to `after`, which reads them.
 fn built(list: &ID3D12GraphicsCommandList7, after: D3D12_BARRIER_SYNC) {
+    barrier(
+        list,
+        (
+            D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+            after,
+        ),
+        (
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+            D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+        ),
+    );
+}
+
+/// One barrier for all memory.
+fn barrier(
+    list: &ID3D12GraphicsCommandList7,
+    sync: (D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC),
+    access: (D3D12_BARRIER_ACCESS, D3D12_BARRIER_ACCESS),
+) {
     let global = [D3D12_GLOBAL_BARRIER {
-        SyncBefore: D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
-        SyncAfter: after,
-        AccessBefore: D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
-        AccessAfter: D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+        SyncBefore: sync.0,
+        SyncAfter: sync.1,
+        AccessBefore: access.0,
+        AccessAfter: access.1,
     }];
     let group = [D3D12_BARRIER_GROUP {
         Type: D3D12_BARRIER_TYPE_GLOBAL,
@@ -384,7 +438,15 @@ impl CommandEncoder {
             let list = self.recorder().commands().clone();
             super::commands::stamp(&list, set, index);
         }
-        if self.build_meshes(meshes.into_iter().collect()) {
+        let meshes: Vec<_> = meshes.into_iter().collect();
+        let sizes: Vec<_> = meshes
+            .iter()
+            .filter_map(|entry| {
+                let mesh = &*entry.blas.0;
+                Some((mesh.structure.address, mesh.compaction.build()?))
+            })
+            .collect();
+        if self.build_meshes(meshes) {
             let list = self.recorder().commands().clone();
             built(
                 &list,
@@ -400,8 +462,96 @@ impl CommandEncoder {
         {
             super::commands::stamp(&list, set, index);
         }
+        self.compacted_sizes(sizes);
         // What follows waits for everything before it as well.
         self.recorder().unknown();
+    }
+
+    /// Asks for the compacted sizes of meshes built before the last barrier: written to memory of
+    /// the GPU's, as they must be, and copied to readback memory.
+    fn compacted_sizes(&mut self, meshes: Vec<(u64, Pending)>) {
+        if meshes.is_empty() {
+            return;
+        }
+        let (addresses, of): (Vec<_>, Vec<_>) = meshes.into_iter().unzip();
+        let bytes = addresses.len() as u64 * 8;
+        let core = self.recorder().core.clone();
+        let buffer = RawBuffer::new(&core, bytes, Heap::Readback, false);
+        unsafe { buffer.mapped.0.cast::<u8>().write_bytes(0, bytes as usize) };
+        let (written, at, address) = self.recorder().scratch(bytes);
+        let list = self.recorder().commands().clone();
+        // The memory may have been a build's scratch.
+        barrier(
+            &list,
+            (
+                D3D12_BARRIER_SYNC_BUILD_RAYTRACING_ACCELERATION_STRUCTURE,
+                D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO,
+            ),
+            (
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            ),
+        );
+        let info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
+            DestBuffer: address,
+            InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
+        };
+        unsafe { list.EmitRaytracingAccelerationStructurePostbuildInfo(&info, &addresses) };
+        barrier(
+            &list,
+            (
+                D3D12_BARRIER_SYNC_EMIT_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO,
+                D3D12_BARRIER_SYNC_COPY,
+            ),
+            (
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+                D3D12_BARRIER_ACCESS_COPY_SOURCE,
+            ),
+        );
+        unsafe { list.CopyBufferRegion(&*buffer.raw, 0, &*written, at, bytes) };
+        drop(Kept::new(&core, Sizes { buffer, of }));
+    }
+
+    /// A compacted copy of `blas`, to put in its place; `blas` stays as it is. For a structure made
+    /// with `ALLOW_COMPACTION` and without `ALLOW_UPDATE`, once `Blas::compacted_size` is known.
+    ///
+    /// The copy is there for what is recorded after this in this encoder, and in what is submitted
+    /// after it. Instances name a mesh by its address: set them again with the copy
+    /// (`Tlas::set`) and build the scene before it is next traced. `blas` is freed when its last
+    /// handle is dropped (instances hold one) and the GPU is done. The copy cannot be built into.
+    pub fn compact_blas(&mut self, blas: &Blas) -> Result<Blas, CompactBlasError> {
+        let from = &*blas.0;
+        let bytes = from.compaction.size()?;
+        let core = self.recorder().core.clone();
+        let to = Structure::new(&core, bytes, Some("compacted"));
+        let list = self.recorder().flush();
+        unsafe {
+            list.CopyRaytracingAccelerationStructure(
+                to.address,
+                from.structure.address,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT,
+            )
+        };
+        // What follows reads the copy.
+        barrier(
+            &list,
+            (
+                D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE,
+                D3D12_BARRIER_SYNC_ALL,
+            ),
+            (
+                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_WRITE,
+                D3D12_BARRIER_ACCESS_RAYTRACING_ACCELERATION_STRUCTURE_READ,
+            ),
+        );
+        let mesh = Mesh {
+            structure: to,
+            flags: from.flags,
+            refits: false,
+            built: AtomicBool::new(true),
+            compaction: State::compacted(),
+        };
+        Ok(Blas(Kept::new(&core, mesh)))
     }
 
     /// Whether there were any.
