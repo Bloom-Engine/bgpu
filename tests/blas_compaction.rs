@@ -360,7 +360,10 @@ fn compaction_is_refused_where_it_does_not_apply() {
         gpu::AccelerationStructureUpdateMode::PreferUpdate,
     );
     let asked = rig.static_blas(Flags::ALLOW_COMPACTION);
-    let scene = rig.scene();
+    let mut scene = rig.scene();
+    // Not left empty: a scene of no instances ended the process in WARP (an integer division by
+    // zero, 0xc0000094).
+    scene.set(0, Some(gpu::TlasInstance::new(&asked, IDENTITY, 0, 0xff)));
     let build = |meshes: &[&gpu::Blas]| {
         let mut encoder = rig.encoder();
         encoder.build_acceleration_structures(meshes.iter().map(|m| rig.entry(m)), &scene);
