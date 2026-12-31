@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`gpu::commands_timed_out()` counts the commands the system stopped because the GPU took too
+  long.** Metal reported such a stop only as a line on stderr, so a program could not act on it. The
+  other backends read zero: there it loses the device, which the device-lost callback says.
+- **Metal: a platform upscaler may be dropped while its frames are still on the GPU.** Its command
+  buffers retain nothing, and nothing else held the scaler, so its history could be freed under
+  work that still used it. The commands now hold it until they are done.
 - **The memory acceleration structures are built in is given back, and a load uses less of it.**
   Metal kept up to eight such buffers of any size for good, and Direct3D 12 one with each command
   pool, grown by doubling: after a load of a million triangles a frame, hundreds of megabytes

@@ -230,6 +230,8 @@ fn platform_upscaler_upscales_a_still_frame() {
         );
         queue.submit(std::iter::once(encoder.finish()));
     }
+    // Dropped with its last frames still on their way: they hold it until they are done.
+    drop(upscaler);
     let row = (OUT.0 * 8).next_multiple_of(256);
     let readback = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("platform upscaler readback"),

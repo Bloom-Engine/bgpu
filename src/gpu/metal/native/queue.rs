@@ -94,6 +94,12 @@ impl SubmissionIndex {
     }
 }
 
+/// Whether a command buffer's error says it took the GPU too long (`gpu::commands_timed_out`). Not a
+/// refusal in the background, nor work that fell victim to another's error.
+fn timed_out(code: isize) -> bool {
+    code == MTLCommandBufferError::Timeout.0 as isize
+}
+
 /// Counts its encoder as open until it is dropped.
 #[derive(Debug)]
 pub struct Open(pub Arc<Shared>);
@@ -303,6 +309,9 @@ impl Shared {
                     // Also what iOS says when an app draws in the background.
                     let error = error.localizedDescription();
                     crate::ffi::log_error(&format!("bloom: the GPU stopped a command: {error}"));
+                    if timed_out(code) {
+                        crate::gpu::totals::command_timed_out();
+                    }
                     // Only these two mean the device is gone (`gpu/device_errors.rs`); a command
                     // refused in the background, or one that timed out, leaves it usable.
                     let gone = [
@@ -588,6 +597,25 @@ mod tests {
         let n = dropped.len();
         list.put_back(dropped);
         n
+    }
+
+    #[test]
+    fn only_a_timeout_counts_as_one() {
+        assert!(timed_out(MTLCommandBufferError::Timeout.0 as isize));
+        for other in [
+            MTLCommandBufferError::None,
+            MTLCommandBufferError::Internal,
+            MTLCommandBufferError::PageFault,
+            MTLCommandBufferError::AccessRevoked,
+            MTLCommandBufferError::NotPermitted,
+            MTLCommandBufferError::OutOfMemory,
+            MTLCommandBufferError::DeviceRemoved,
+        ] {
+            assert!(!timed_out(other.0 as isize), "{other:?}");
+        }
+        let before = crate::gpu::commands_timed_out();
+        crate::gpu::totals::command_timed_out();
+        assert!(crate::gpu::commands_timed_out() > before);
     }
 
     #[test]
