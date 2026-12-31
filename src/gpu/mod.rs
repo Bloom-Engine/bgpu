@@ -275,7 +275,9 @@ pub use frame_buffer::FrameBuffer;
 pub use metal::native::*;
 pub use pass_timings::{union_ns, FrameReport, PassTime, PassTimings};
 pub use targets::*;
-pub use totals::{build_totals, pass_totals, totals, uploaded_bytes, BuildTotals};
+pub use totals::{
+    build_totals, commands_timed_out, pass_totals, totals, uploaded_bytes, BuildTotals,
+};
 pub use types::*;
 pub use vocab::{
     rwh, vertex_attr_array, AccelerationStructureFlags, AccelerationStructureGeometryFlags,

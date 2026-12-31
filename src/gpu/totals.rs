@@ -16,6 +16,21 @@ pub(super) fn compute_pass() {
     TOTALS[3].fetch_add(1, Relaxed);
 }
 
+/// Command buffers the system stopped since launch because the GPU took too long, on any device. A
+/// sign that the GPU or the system is in trouble; the device goes on. Counted when the finished work
+/// is looked at (a submission or a poll). Metal counts; the other backends read zero (there such a
+/// stop loses the device, which the device-lost callback says).
+pub fn commands_timed_out() -> u64 {
+    TIMED_OUT.load(Relaxed)
+}
+
+static TIMED_OUT: AtomicU64 = AtomicU64::new(0);
+
+#[cfg_attr(not(bloom_metal), allow(dead_code))]
+pub(crate) fn command_timed_out() {
+    TIMED_OUT.fetch_add(1, Relaxed);
+}
+
 /// Bytes handed to `Queue::write_buffer` and `Queue::write_texture` since launch, in that order:
 /// what render-perf reports as a frame's uploads (it read them from wgpu's API trace before wgpu
 /// went, issue 402). The data as given, before any row padding a backend adds. Bloom's four

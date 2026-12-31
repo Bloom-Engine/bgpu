@@ -103,20 +103,25 @@ fn limits(device: &ProtocolObject<dyn MTLDevice>) -> Option<PlatformUpscalerLimi
     }
 }
 
+/// The scaler itself. The commands it encoded into hold it too, until they are done
+/// (`platform_upscale`).
+#[derive(Clone, Debug)]
+struct Scaler(Retained<AnyObject>);
+
+// SAFETY: Metal's objects may be used and released from any thread; the scaler's per-frame
+// properties are only set through `&mut PlatformUpscaler`.
+unsafe impl Send for Scaler {}
+unsafe impl Sync for Scaler {}
+
 /// MetalFX's temporal scaler, and what it was made for.
 #[derive(Debug)]
 pub struct PlatformUpscaler {
-    raw: Retained<AnyObject>,
+    raw: Scaler,
     desc: PlatformUpscalerDescriptor,
     /// The usages the scaler asks of its inputs and output.
     input_usage: TextureUsages,
     output_usage: TextureUsages,
 }
-
-// Metal's objects may be used from any thread; the scaler's per-frame properties are only set
-// through `&mut` (`platform_upscale`).
-unsafe impl Send for PlatformUpscaler {}
-unsafe impl Sync for PlatformUpscaler {}
 
 impl Adapter {
     /// MetalFX's temporal scaler on this device, if there is one (module docs).
@@ -192,7 +197,7 @@ impl Device {
                 return None;
             }
             Some(PlatformUpscaler {
-                raw,
+                raw: Scaler(raw),
                 desc: *desc,
                 input_usage,
                 output_usage,
@@ -271,10 +276,13 @@ impl CommandEncoder {
             let object: &AnyObject = raw.as_ref();
             object
         };
-        let s = &*upscaler.raw;
+        // The command buffer retains nothing (`Shared::new_commands`), and the scaler owns its history
+        // and working memory: held until these commands are done, so it may be dropped at any time.
+        self.keep(upscaler.raw.clone());
+        let s = &*upscaler.raw.0;
         // SAFETY: MTLFXTemporalScaler's per-frame properties and encode, with the types of
-        // MTLFXTemporalScaler.h. The textures stay alive: the command buffer retains what it
-        // encodes, and the caller's `Texture`s outlive the call.
+        // MTLFXTemporalScaler.h. The textures outlive the call, and once dropped they wait on the
+        // device's list until the work submitted with them is done.
         unsafe {
             let _: () = msg_send![s, setColorTexture: texture(inputs.color)];
             let _: () = msg_send![s, setDepthTexture: texture(inputs.depth)];
