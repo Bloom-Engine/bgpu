@@ -234,7 +234,7 @@ esac
 # queries and refits, a second device, indirect draws, the platform upscaler.
 row api.log "bgpu's API tests on $target" \
   cargo test --release --locked ${features[@]+"${features[@]}"} --test golden --test device_negotiation --test refit_ordering \
-  --test ray_query_trace --test blas_compaction --test second_device --test indirect_first_instance --test platform_upscaler -- --nocapture
+  --test ray_query_trace --test blas_compaction --test second_device --test indirect_first_instance --test platform_upscaler --test fresh_textures -- --nocapture
 pictures="$(sed -nE 's/^(test [^ ]+ \.\.\. (ok)?)?golden: ([0-9]+) pictures$/\3/p' "$out/api.log" | head -1)"
 [ -n "$pictures" ] || nothing "the golden pictures did not run"
 judged="$(grep -cE "${after_test}golden [a-z0-9_]+: (ok|expected failure)" "$out/api.log")"

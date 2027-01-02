@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Metal: a new multisampled colour texture reads as zero, alpha included.** It was cleared to
+  Metal's default colour, whose alpha is 1, so a pass that loaded it saw opaque black.
 - **`gpu::commands_timed_out()` counts the commands the system stopped because the GPU took too
   long.** Metal reported such a stop only as a line on stderr, so a program could not act on it. The
   other backends read zero: there it loses the device, which the device-lost callback says.

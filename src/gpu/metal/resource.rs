@@ -134,6 +134,13 @@ pub fn zero_texture(
         let to = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
         to.setTexture(Some(texture));
         to.setLoadAction(MTLLoadAction::Clear);
+        // Unsaid, its alpha is 1.
+        to.setClearColor(MTLClearColor {
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 0.0,
+        });
         to.setStoreAction(MTLStoreAction::Store);
     }
     let encoder = commands.renderCommandEncoderWithDescriptor(&pass);
